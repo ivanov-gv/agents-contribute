@@ -51,6 +51,8 @@ type EdgeCaseSuite struct {
 	server          *testserver.Server
 	prService       *pr.Service
 	mergeService    *pr.MergeService
+	checkRunClient  *ghclient.MergeClient
+	workflowClient  *ghclient.WorkflowClient
 	commentService  *comment.Service
 	reactionService *reaction.Service
 	reviewService   *review.Service
@@ -75,7 +77,9 @@ func (s *EdgeCaseSuite) SetupTest() {
 	gql := githubv4.NewEnterpriseClient(s.server.GraphQLURL(), &http.Client{})
 	rest := newRESTClient(s.server.URL)
 	s.prService = pr.NewService(gql, testOwner, testRepo)
-	s.mergeService = pr.NewMergeService(ghclient.NewMergeClient(gql, rest), testOwner, testRepo)
+	s.checkRunClient = ghclient.NewMergeClient(gql, rest)
+	s.mergeService = pr.NewMergeService(s.checkRunClient, testOwner, testRepo)
+	s.workflowClient = ghclient.NewWorkflowClient(rest)
 	s.commentService = comment.NewService(gql, rest, testOwner, testRepo)
 	s.reactionService = reaction.NewService(rest, gql, testOwner, testRepo)
 	s.reviewService = review.NewService(gql, testOwner, testRepo)
@@ -103,6 +107,8 @@ func prData(number int, title, state string) map[string]interface{} {
 				"state":                   state,
 				"isDraft":                 false,
 				"mergeable":               "MERGEABLE",
+				"reviewDecision":          "APPROVED",
+				"mergeStateStatus":        "CLEAN",
 				"body":                    "PR body",
 				"url":                     "https://github.com/testowner/testrepo/pull/42",
 				"headRefName":             "feature-branch",

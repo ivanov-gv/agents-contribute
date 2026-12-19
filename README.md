@@ -420,16 +420,32 @@ contribute issue-comment 42 "Looking into this now"
 
 ### `contribute watch`
 
-Poll for new activity on a PR and print changes as they appear.
+Poll one or more PRs for state, required-check, comment, and review changes. Status summaries print only when they change; existing comments and reviews are seeded silently, and later events print once. The default interval is 60 seconds and the required check is `CI gate`.
 
 ```bash
-# poll every 30 seconds (default)
+# watch the PR for the current branch
 contribute watch
 
-# custom interval
+# watch multiple PRs
+contribute watch 42 43
+
+# select the required check and poll interval
+contribute watch 42 --check "CI gate" --interval 15s
+
+# custom interval for the current branch
 contribute watch --interval 1m
 
-contribute watch --pr 42 --interval 15s
+# the original activity-only mode remains for a single --pr without other options
+contribute watch --pr 42
+```
+
+### `contribute wait-run`
+
+Wait for all GitHub Actions workflow runs for a commit to complete. It prints each workflow name, conclusion, and URL; exits 0 when all matching runs succeed, 1 when any fails, and 2 when the timeout expires. Use `--workflow` to wait for one exact workflow name.
+
+```bash
+contribute wait-run --sha "$COMMIT_SHA"
+contribute wait-run --sha "$COMMIT_SHA" --workflow "CI gate" --timeout 45m --interval 30s
 ```
 
 ### `contribute token`

@@ -28,29 +28,31 @@ func NewService(gql graphQLQuerier, owner, repo string) *Service {
 
 // Info holds rich PR details from GraphQL
 type Info struct {
-	Number        int
-	Title         string
-	State         string
-	IsDraft       bool
-	Mergeable     string
-	Body          string
-	URL           string
-	Head          string
-	Base          string
-	Author        string
-	CommitCount   int
-	CommentCount  int
-	IsLocked      bool
-	ChangedFiles  int
-	Additions     int
-	Deletions     int
-	Reviewers     []string
-	Assignees     []string
-	Labels        []string
-	Projects      []string
-	Milestone     string
-	Issues        []LinkedIssue
-	HeadCommitSHA string
+	Number         int
+	Title          string
+	State          string
+	IsDraft        bool
+	Mergeable      string
+	ReviewDecision string
+	MergeState     string
+	Body           string
+	URL            string
+	Head           string
+	Base           string
+	Author         string
+	CommitCount    int
+	CommentCount   int
+	IsLocked       bool
+	ChangedFiles   int
+	Additions      int
+	Deletions      int
+	Reviewers      []string
+	Assignees      []string
+	Labels         []string
+	Projects       []string
+	Milestone      string
+	Issues         []LinkedIssue
+	HeadCommitSHA  string
 }
 
 // LinkedIssue is an issue referenced by the PR
@@ -79,6 +81,8 @@ type prNode struct {
 	Number             githubv4.Int
 	Title              githubv4.String
 	State              githubv4.String
+	ReviewDecision     githubv4.String
+	MergeStateStatus   githubv4.String
 	IsDraft            githubv4.Boolean
 	Mergeable          githubv4.String
 	Body               githubv4.String
@@ -185,23 +189,25 @@ func (s *Service) FindByBranch(branch string) (int, error) {
 // fromPRNode converts the GraphQL response to our Info type
 func fromPRNode(n *prNode) *Info {
 	info := &Info{
-		Number:        int(n.Number),
-		Title:         string(n.Title),
-		State:         strings.ToLower(string(n.State)),
-		IsDraft:       bool(n.IsDraft),
-		Mergeable:     string(n.Mergeable),
-		Body:          string(n.Body),
-		URL:           n.URL.String(),
-		Head:          string(n.HeadRefName),
-		Base:          string(n.BaseRefName),
-		Author:        string(n.Author.Login),
-		CommitCount:   int(n.Commits.TotalCount),
-		CommentCount:  int(n.TotalCommentsCount),
-		IsLocked:      bool(n.Locked),
-		HeadCommitSHA: string(n.HeadRefOid),
-		ChangedFiles:  int(n.ChangedFiles),
-		Additions:     int(n.Additions),
-		Deletions:     int(n.Deletions),
+		Number:         int(n.Number),
+		Title:          string(n.Title),
+		State:          strings.ToLower(string(n.State)),
+		IsDraft:        bool(n.IsDraft),
+		Mergeable:      string(n.Mergeable),
+		ReviewDecision: string(n.ReviewDecision),
+		MergeState:     string(n.MergeStateStatus),
+		Body:           string(n.Body),
+		URL:            n.URL.String(),
+		Head:           string(n.HeadRefName),
+		Base:           string(n.BaseRefName),
+		Author:         string(n.Author.Login),
+		CommitCount:    int(n.Commits.TotalCount),
+		CommentCount:   int(n.TotalCommentsCount),
+		IsLocked:       bool(n.Locked),
+		HeadCommitSHA:  string(n.HeadRefOid),
+		ChangedFiles:   int(n.ChangedFiles),
+		Additions:      int(n.Additions),
+		Deletions:      int(n.Deletions),
 	}
 
 	info.Reviewers = lo.FilterMap(n.ReviewRequests.Nodes, func(rr struct {
