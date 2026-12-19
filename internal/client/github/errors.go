@@ -2,8 +2,8 @@ package github
 
 import "errors"
 
-// ErrMergeCommitSHAUnavailable indicates a successful merge response omitted its commit SHA.
-var ErrMergeCommitSHAUnavailable = errors.New("merge commit SHA is unavailable")
+// ErrMergeNotConfirmed indicates GitHub did not confirm that the pull request was merged.
+var ErrMergeNotConfirmed = errors.New("GitHub did not confirm the merge")
 
 var (
 	// ErrIssueNotFound indicates an issue number does not exist in the repository.

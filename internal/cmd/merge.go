@@ -77,13 +77,17 @@ func (a *app) newMergeCmd() *cobra.Command {
 				if _, printErr := fmt.Fprintln(cmd.OutOrStdout(), result.MergeSHA); printErr != nil {
 					return fmt.Errorf("fmt.Fprintln [output='merge SHA']: %w", printErr)
 				}
+			} else if !checkOnly {
+				if _, printErr := fmt.Fprintln(cmd.OutOrStdout(), "merged (SHA unavailable)"); printErr != nil {
+					return fmt.Errorf("fmt.Fprintln [output='merge status']: %w", printErr)
+				}
 			}
 			return nil
 		},
 	}
 
 	cmd.Flags().StringVar(&headSHA, "sha", "", "Expected exact PR head commit SHA")
-	cmd.Flags().StringVar(&requiredCheck, "check", defaultRequiredCheck, "Required check name; empty disables the required check")
+	cmd.Flags().StringVar(&requiredCheck, "check", defaultRequiredCheck, "Required check-run name (legacy commit statuses are not supported); empty disables the required check")
 	cmd.Flags().StringVar(&owner, "owner", "", "Reviewer login that must have approved (default: repository owner)")
 	cmd.Flags().StringVar(&author, "author", "", "Expected GitHub App author (default: authenticated app)")
 	cmd.Flags().StringVar(&basePrefix, "base-prefix", "", "Require the base branch to start with this prefix")
@@ -94,13 +98,12 @@ func (a *app) newMergeCmd() *cobra.Command {
 }
 
 func validHeadSHA(headSHA string) bool {
-	if len(headSHA) < 7 || len(headSHA) > 64 {
+	if len(headSHA) != 40 && len(headSHA) != 64 {
 		return false
 	}
 	for _, character := range headSHA {
 		if (character < '0' || character > '9') &&
-			(character < 'a' || character > 'f') &&
-			(character < 'A' || character > 'F') {
+			(character < 'a' || character > 'f') {
 			return false
 		}
 	}
