@@ -83,7 +83,7 @@ func (t *rateLimitTransport) RoundTrip(req *http.Request) (*http.Response, error
 
 		if shouldRetry {
 			if err := resp.Body.Close(); err != nil {
-				return nil, fmt.Errorf("resp.Body.Close: %w", err)
+				log.Debug().Err(fmt.Errorf("rateLimitTransport.RoundTrip: resp.Body.Close [attempt=%d]: %w", attempt+1, err)).Send()
 			}
 
 			// respect Retry-After header if present

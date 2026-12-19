@@ -3,8 +3,10 @@ package github
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -86,6 +88,33 @@ func TestRateLimitTransport_RetryOn429_EventuallySucceeds(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, int32(3), callCount.Load()) //nolint:mnd // expects 3 calls: 2 failures + 1 success
+}
+
+func TestRateLimitTransport_RetryContinuesWhenClosingLimitedResponseFails(t *testing.T) {
+	attempts := 0
+	inner := roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+		attempts++
+		response := &http.Response{Header: make(http.Header), Request: request}
+		if attempts == 1 {
+			response.StatusCode = http.StatusTooManyRequests
+			response.Body = closeErrorBody{Reader: strings.NewReader("{}")}
+			return response, nil
+		}
+		response.StatusCode = http.StatusOK
+		response.Body = io.NopCloser(strings.NewReader(`{"data":{}}`))
+		return response, nil
+	})
+	originalBackoff := initialBackoff
+	initialBackoff = time.Millisecond
+	t.Cleanup(func() { initialBackoff = originalBackoff })
+	transport := makeTransport("token", inner)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "https://api.github.com/graphql", nil)
+
+	response, err := transport.RoundTrip(request)
+	require.NoError(t, err)
+	require.NoError(t, response.Body.Close())
+	assert.Equal(t, http.StatusOK, response.StatusCode)
+	assert.Equal(t, 2, attempts)
 }
 
 // TestRateLimitTransport_403_NoRateLimitSignal verifies that a plain 403 (no rate-limit
@@ -230,4 +259,18 @@ func TestNewGraphQLClient_CreatesClient(t *testing.T) {
 	// smoke test: NewGraphQLClient returns a non-nil client
 	client := NewGraphQLClient("test-token")
 	assert.NotNil(t, client)
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (roundTripper roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return roundTripper(request)
+}
+
+type closeErrorBody struct {
+	io.Reader
+}
+
+func (closeErrorBody) Close() error {
+	return errors.New("test close error")
 }

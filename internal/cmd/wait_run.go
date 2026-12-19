@@ -137,7 +137,7 @@ func waitForWorkflowRuns(ctx context.Context, source workflowRunReader, clock wa
 			}
 			observedAt := clock.Now()
 			if pollStartedAt.After(deadline) {
-				return fmt.Errorf("waitRunGitHubUnreachable [since='%s']: %w", failureSince.Format(time.RFC3339), waitRunGitHubUnreachable(failureSince, lastAPIErr))
+				return waitRunGitHubUnreachable(failureSince, lastAPIErr)
 			}
 			waitInterval, waitErr := waitRunUntilNextPoll(ctx, clock, observedAt, deadline, interval)
 			if waitErr != nil {
@@ -173,7 +173,7 @@ func waitForWorkflowRuns(ctx context.Context, source workflowRunReader, clock wa
 			}
 			allSuccessful := true
 			for _, run := range runs {
-				if !strings.EqualFold(run.Conclusion, "success") {
+				if !passingCheckConclusion(run.Conclusion) {
 					allSuccessful = false
 				}
 			}
@@ -194,7 +194,7 @@ func waitForWorkflowRuns(ctx context.Context, source workflowRunReader, clock wa
 			completedWorkflowPolls = 0
 		}
 		if pollStartedAt.After(deadline) {
-			return fmt.Errorf("workflowRunTimeout [timeout=%s]: %w", timeout, workflowRunTimeout(timeout))
+			return workflowRunTimeout(timeout)
 		}
 		waitInterval, waitErr := waitRunUntilNextPoll(ctx, clock, observedAt, deadline, interval)
 		if waitErr != nil {

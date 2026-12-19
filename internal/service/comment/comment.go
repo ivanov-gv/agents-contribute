@@ -305,26 +305,40 @@ func (s *Service) List(ctx context.Context, prNumber int) (*CommentsResult, erro
 	}, nil
 }
 
-// ListForWatch fetches recent comments and the newest page of reviews for a watch round.
-func (s *Service) ListForWatch(ctx context.Context, prNumber int, since time.Time) (*CommentsResult, error) {
+// ViewerLogin fetches the authenticated user's login for suppressing the watcher's own comments.
+func (s *Service) ViewerLogin(ctx context.Context) (string, error) {
 	var viewerQuery struct {
 		Viewer struct {
 			Login githubv4.String
 		}
 	}
 	if err := s.gql.Query(ctx, &viewerQuery, nil); err != nil {
-		return nil, fmt.Errorf("s.gql.Query [query='viewer { login }']: %w", err)
+		return "", fmt.Errorf("s.gql.Query [query='viewer { login }']: %w", err)
 	}
+	return string(viewerQuery.Viewer.Login), nil
+}
 
-	restIssueComments, _, err := s.issues.ListComments(ctx, s.owner, s.repo, prNumber, &ghrest.IssueListCommentsOptions{
+// ListForWatch fetches recent comments and the newest page of reviews for a watch round.
+func (s *Service) ListForWatch(ctx context.Context, prNumber int, since time.Time, viewerLogin string) (*CommentsResult, error) {
+	listOptions := &ghrest.IssueListCommentsOptions{
 		Since: &since,
 		ListOptions: ghrest.ListOptions{
+			Page:    1,
 			PerPage: githubRESTPageSize,
 		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("s.issues.ListComments [owner=%q repo=%q pr=%d since=%q]: %w",
-			s.owner, s.repo, prNumber, since.UTC().Format(time.RFC3339), err)
+	}
+	var restIssueComments []*ghrest.IssueComment
+	for {
+		pageComments, response, err := s.issues.ListComments(ctx, s.owner, s.repo, prNumber, listOptions)
+		if err != nil {
+			return nil, fmt.Errorf("s.issues.ListComments [owner=%q repo=%q pr=%d page=%d since=%q]: %w",
+				s.owner, s.repo, prNumber, listOptions.Page, since.UTC().Format(time.RFC3339), err)
+		}
+		restIssueComments = append(restIssueComments, pageComments...)
+		if response == nil || response.NextPage == 0 {
+			break
+		}
+		listOptions.Page = response.NextPage
 	}
 
 	restReviews, response, err := s.pullRequests.ListReviews(ctx, s.owner, s.repo, prNumber, &ghrest.ListOptions{
@@ -370,7 +384,7 @@ func (s *Service) ListForWatch(ctx context.Context, prNumber int, since time.Tim
 		}, true
 	})
 	return &CommentsResult{
-		ViewerLogin:   string(viewerQuery.Viewer.Login),
+		ViewerLogin:   viewerLogin,
 		IssueComments: issueComments,
 		Reviews:       reviews,
 	}, nil

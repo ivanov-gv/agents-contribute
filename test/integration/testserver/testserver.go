@@ -9,9 +9,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 )
+
+var commentsSinceArgument = regexp.MustCompile(`comments\s*\([^)]*\bsince\s*:`)
 
 // Request records an incoming HTTP request for test assertions.
 type Request struct {
@@ -33,6 +36,8 @@ type graphQLRule struct {
 type restRule struct {
 	method          string
 	path            string
+	queryName       string
+	queryValue      string
 	statusCode      int
 	response        json.RawMessage
 	headerName      string
@@ -125,6 +130,25 @@ func (s *Server) OnRESTWithHeader(method, path string, statusCode int, response 
 	s.onREST(method, path, statusCode, response, headerName, headerValue)
 }
 
+// OnRESTWithQuery registers a REST response that also matches a query parameter.
+func (s *Server) OnRESTWithQuery(method, path, queryName, queryValue string, statusCode int, response interface{}) error {
+	data, err := json.Marshal(response)
+	if err != nil {
+		return fmt.Errorf("json.Marshal [response=%T]: %w", response, err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.restRules = append(s.restRules, restRule{
+		method:     method,
+		path:       path,
+		queryName:  queryName,
+		queryValue: queryValue,
+		statusCode: statusCode,
+		response:   data,
+	})
+	return nil
+}
+
 // OnRESTWithResponseHeader registers a REST response with response headers.
 func (s *Server) OnRESTWithResponseHeader(method, path string, statusCode int, response interface{}, headers http.Header) error {
 	data, err := json.Marshal(response)
@@ -203,7 +227,7 @@ func (s *Server) handleGraphQL(w http.ResponseWriter, body []byte) {
 		Query string `json:"query"`
 	}
 	_ = json.Unmarshal(body, &req)
-	if strings.Contains(req.Query, "comments(first: 100, since:") {
+	if commentsSinceArgument.MatchString(req.Query) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"errors":[{"message":"Field 'comments' doesn't accept argument 'since'","type":"undefinedField"}]}`))
 		return
@@ -241,6 +265,7 @@ func (s *Server) handleREST(w http.ResponseWriter, r *http.Request) {
 
 	for _, rule := range s.restRules {
 		if rule.method == r.Method && strings.HasPrefix(r.URL.Path, rule.path) &&
+			(rule.queryName == "" || r.URL.Query().Get(rule.queryName) == rule.queryValue) &&
 			(rule.headerName == "" || r.Header.Get(rule.headerName) == rule.headerValue) {
 			for name, values := range rule.responseHeaders {
 				for _, value := range values {

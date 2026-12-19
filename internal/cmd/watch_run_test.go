@@ -100,6 +100,10 @@ func TestWatchReviewDecision(t *testing.T) {
 	reviews = append(reviews, comment.Review{DatabaseID: 5, Author: "alice", State: "CHANGES_REQUESTED", CreatedAt: "2026-01-03T00:00:00Z"})
 	assert.Equal(t, "CHANGES_REQUESTED", watchReviewDecision(reviews))
 	assert.Equal(t, "none", watchReviewDecision([]comment.Review{{Author: "alice", State: "PENDING"}}))
+	assert.Equal(t, "APPROVED", watchReviewDecision([]comment.Review{
+		{DatabaseID: 6, Author: "alice", State: "APPROVED", CreatedAt: "2026-01-01T00:00:00Z"},
+		{DatabaseID: 7, Author: "alice", State: "COMMENTED", CreatedAt: "2026-01-02T00:00:00Z"},
+	}))
 }
 
 func TestSameWatchAuthorMatchesAppAliases(t *testing.T) {
@@ -156,7 +160,7 @@ func TestRunWatchSeedsAndDeduplicatesEvents(t *testing.T) {
 			MergeState:     "CLEAN",
 		}, nil
 	})
-	comments := watchCommentReaderFunc(func(context.Context, int, time.Time) (*comment.CommentsResult, error) {
+	comments := &countingWatchCommentReader{watchCommentReaderFunc: func(context.Context, int, time.Time) (*comment.CommentsResult, error) {
 		commentCalls++
 		result := &comment.CommentsResult{
 			ViewerLogin: "viewer",
@@ -171,7 +175,7 @@ func TestRunWatchSeedsAndDeduplicatesEvents(t *testing.T) {
 			result.Reviews = append(result.Reviews, comment.Review{DatabaseID: 5, Author: "reviewer", State: "APPROVED"})
 		}
 		return result, nil
-	})
+	}}
 	checkRuns := watchCheckRunReaderFunc(func(context.Context, string, string, string) ([]prmodel.CheckRun, error) {
 		return []prmodel.CheckRun{{Name: "CI gate", HeadSHA: "abcde12345", Status: "completed", Conclusion: "success"}}, nil
 	})
@@ -182,6 +186,7 @@ func TestRunWatchSeedsAndDeduplicatesEvents(t *testing.T) {
 		interval:           time.Millisecond,
 	}, watchServices{pullRequests: pullRequests, comments: comments, checkRuns: checkRuns}, &output)
 	require.NoError(t, err)
+	assert.Equal(t, 1, comments.viewerLoginCalls)
 	assert.Equal(t, 3, pullRequestCalls)
 	assert.Equal(t, 1, strings.Count(output.String(), "PR #41 OPEN"))
 	assert.Equal(t, 1, strings.Count(output.String(), "PR #41 comment by @reviewer: late comment"))
@@ -189,6 +194,50 @@ func TestRunWatchSeedsAndDeduplicatesEvents(t *testing.T) {
 	assert.NotContains(t, output.String(), "old comment")
 	assert.NotContains(t, output.String(), "own comment")
 	assert.NotContains(t, output.String(), "review APPROVED by @reviewer:")
+}
+
+func TestRunWatchPrintsCommentsCreatedDuringFailedRound(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var pullRequestCalls int
+	pullRequests := watchPullRequestReaderFunc(func(_ context.Context, _ int) (*prservice.Info, error) {
+		pullRequestCalls++
+		if pullRequestCalls == 3 {
+			cancel()
+		}
+		return &prservice.Info{State: "open"}, nil
+	})
+	var commentCalls int
+	var commentCreatedAt time.Time
+	comments := watchCommentReaderFunc(func(_ context.Context, _ int, since time.Time) (*comment.CommentsResult, error) {
+		commentCalls++
+		if commentCalls == 1 {
+			time.Sleep(100 * time.Millisecond)
+			commentCreatedAt = time.Now()
+			return &comment.CommentsResult{}, nil
+		}
+		if commentCalls == 2 {
+			return nil, errors.New("temporary comment fetch failure")
+		}
+		if commentCalls == 3 && !since.Before(commentCreatedAt) {
+			return &comment.CommentsResult{}, nil
+		}
+		if commentCalls == 3 {
+			return &comment.CommentsResult{IssueComments: []comment.IssueComment{{
+				DatabaseID: 2,
+				Author:     "reviewer",
+				Body:       "created during failed round",
+			}}}, nil
+		}
+		return &comment.CommentsResult{}, nil
+	})
+	var output bytes.Buffer
+	err := runWatch(ctx, watchOptions{
+		pullRequestNumbers: []int{47},
+		interval:           watchCommentSinceOverlap + 500*time.Millisecond,
+	}, watchServices{pullRequests: pullRequests, comments: comments}, &output)
+	require.NoError(t, err)
+	assert.Contains(t, output.String(), "PR #47 comment by @reviewer: created during failed round")
 }
 
 func TestRunWatchReportsAPIRecovery(t *testing.T) {
@@ -368,6 +417,20 @@ func TestWaitForWorkflowRuns(t *testing.T) {
 		assert.Contains(t, output.String(), "CI success https://example.test/1")
 		assert.Contains(t, output.String(), "Docs success https://example.test/2")
 	})
+	t.Run("treats skipped and neutral conclusions as success", func(t *testing.T) {
+		for _, conclusion := range []string{"skipped", "neutral"} {
+			t.Run(conclusion, func(t *testing.T) {
+				source := workflowRunReaderFunc(func(context.Context, string, string, string, string) ([]workflowmodel.Run, error) {
+					return []workflowmodel.Run{{Name: "CI", Status: "completed", Conclusion: conclusion}}, nil
+				})
+				clock := &fakeWaitRunClock{now: start}
+				var output bytes.Buffer
+				err := waitForWorkflowRuns(context.Background(), source, clock, &output, "owner", "repo", "abcdef1", "CI", time.Minute, time.Second)
+				require.NoError(t, err)
+				assert.Contains(t, output.String(), "CI "+conclusion)
+			})
+		}
+	})
 
 	t.Run("returns exit one for a failed conclusion", func(t *testing.T) {
 		source := workflowRunReaderFunc(func(context.Context, string, string, string, string) ([]workflowmodel.Run, error) {
@@ -480,8 +543,22 @@ func (read watchPullRequestReaderFunc) Get(ctx context.Context, number int) (*pr
 
 type watchCommentReaderFunc func(ctx context.Context, prNumber int, since time.Time) (*comment.CommentsResult, error)
 
-func (read watchCommentReaderFunc) ListForWatch(ctx context.Context, prNumber int, since time.Time) (*comment.CommentsResult, error) {
+func (watchCommentReaderFunc) ViewerLogin(context.Context) (string, error) {
+	return "viewer", nil
+}
+
+func (read watchCommentReaderFunc) ListForWatch(ctx context.Context, prNumber int, since time.Time, _ string) (*comment.CommentsResult, error) {
 	return read(ctx, prNumber, since)
+}
+
+type countingWatchCommentReader struct {
+	watchCommentReaderFunc
+	viewerLoginCalls int
+}
+
+func (read *countingWatchCommentReader) ViewerLogin(context.Context) (string, error) {
+	read.viewerLoginCalls++
+	return "viewer", nil
 }
 
 type watchCheckRunReaderFunc func(ctx context.Context, owner, repo, ref string) ([]prmodel.CheckRun, error)

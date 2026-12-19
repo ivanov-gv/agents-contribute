@@ -108,8 +108,12 @@ func (a *app) newWatchCmd() *cobra.Command {
 // and caps knownIDs to avoid unbounded memory growth.
 func (a *app) watchLoop(ctx context.Context, prNumber int, interval time.Duration) error {
 	// get initial state
-	lastRoundStartedAt := time.Now()
-	known, err := a.commentService.ListForWatch(ctx, prNumber, lastRoundStartedAt.Add(-watchCommentSinceOverlap))
+	lastCommentFetchAt := time.Now()
+	viewerLogin, err := a.commentService.ViewerLogin(ctx)
+	if err != nil {
+		return fmt.Errorf("commentService.ViewerLogin: %w", err)
+	}
+	known, err := a.commentService.ListForWatch(ctx, prNumber, lastCommentFetchAt.Add(-watchCommentSinceOverlap), viewerLogin)
 	if err != nil {
 		return fmt.Errorf("commentService.ListForWatch [pr=%d]: %w", prNumber, err)
 	}
@@ -137,9 +141,8 @@ func (a *app) watchLoop(ctx context.Context, prNumber int, interval time.Duratio
 		case <-time.After(backoff):
 		}
 
-		roundStartedAt := time.Now()
-		current, err := a.commentService.ListForWatch(ctx, prNumber, lastRoundStartedAt.Add(-watchCommentSinceOverlap))
-		lastRoundStartedAt = roundStartedAt
+		commentFetchStartedAt := time.Now()
+		current, err := a.commentService.ListForWatch(ctx, prNumber, lastCommentFetchAt.Add(-watchCommentSinceOverlap), viewerLogin)
 		if err != nil {
 			consecErrors++
 			fmt.Printf("error polling (attempt %d/%d): %v\n", consecErrors, watchMaxConsecErrors, err)
@@ -150,6 +153,7 @@ func (a *app) watchLoop(ctx context.Context, prNumber int, interval time.Duratio
 			backoff = watchErrorBackoffBase * time.Duration(consecErrors)
 			continue
 		}
+		lastCommentFetchAt = commentFetchStartedAt
 
 		// reset on success
 		consecErrors = 0
@@ -210,7 +214,8 @@ type watchPullRequestReader interface {
 }
 
 type watchCommentReader interface {
-	ListForWatch(ctx context.Context, prNumber int, since time.Time) (*comment.CommentsResult, error)
+	ViewerLogin(ctx context.Context) (string, error)
+	ListForWatch(ctx context.Context, prNumber int, since time.Time, viewerLogin string) (*comment.CommentsResult, error)
 }
 
 type watchCheckRunReader interface {
@@ -232,9 +237,10 @@ type watchServices struct {
 }
 
 type watchPRState struct {
-	lastSummary  string
-	eventIDs     map[int64]struct{}
-	eventsSeeded bool
+	lastSummary        string
+	lastCommentFetchAt time.Time
+	eventIDs           map[int64]struct{}
+	eventsSeeded       bool
 }
 
 type watchEventReference struct {
@@ -274,11 +280,17 @@ func parseWatchPRNumbers(arguments []string, flagPR int) ([]int, error) {
 }
 
 func runWatch(ctx context.Context, options watchOptions, services watchServices, output io.Writer) error {
+	viewerLogin, err := services.comments.ViewerLogin(ctx)
+	if err != nil {
+		return fmt.Errorf("services.comments.ViewerLogin: %w", err)
+	}
+	watchStartedAt := time.Now()
 	// Keep one bounded event cache and last summary for each PR.
 	states := make(map[int]*watchPRState, len(options.pullRequestNumbers))
 	for _, number := range options.pullRequestNumbers {
 		states[number] = &watchPRState{
-			eventIDs: make(map[int64]struct{}),
+			lastCommentFetchAt: watchStartedAt,
+			eventIDs:           make(map[int64]struct{}),
 		}
 	}
 	ticker := time.NewTicker(options.interval)
@@ -290,16 +302,14 @@ func runWatch(ctx context.Context, options watchOptions, services watchServices,
 	var failureSince time.Time
 	var firstFailure string
 	failureReported := false
-	lastRoundStartedAt := time.Now()
 	for {
-		roundStartedAt := time.Now()
-		since := lastRoundStartedAt.Add(-watchCommentSinceOverlap)
 		// Poll every PR and report only status changes.
 		allClosed := true
 		roundFailed := false
 		var firstRoundError error
 		for _, number := range options.pullRequestNumbers {
 			state := states[number]
+			since := state.lastCommentFetchAt.Add(-watchCommentSinceOverlap)
 			info, err := services.pullRequests.Get(ctx, number)
 			checkResult := watchCheckNone
 			failedChecks := []string(nil)
@@ -334,8 +344,9 @@ func runWatch(ctx context.Context, options watchOptions, services watchServices,
 			}
 
 			// Seed the first successful event list, then emit each new event once.
-			// Each PR round uses two GraphQL requests (state and viewer identity) and up to four REST requests.
-			comments, err := services.comments.ListForWatch(ctx, number, since)
+			// Each PR round uses one GraphQL request and up to four REST requests when comments fit on one page; extra comment pages add requests.
+			commentFetchStartedAt := time.Now()
+			comments, err := services.comments.ListForWatch(ctx, number, since, viewerLogin)
 			commentsLoaded := err == nil
 			if err != nil {
 				roundFailed = true
@@ -344,6 +355,9 @@ func runWatch(ctx context.Context, options watchOptions, services watchServices,
 				}
 			} else if comments == nil {
 				comments = &comment.CommentsResult{}
+			}
+			if commentsLoaded {
+				state.lastCommentFetchAt = commentFetchStartedAt
 			}
 			if info != nil && info.State != "" && checkRunsSucceeded && (info.ReviewDecision != "" || commentsLoaded) {
 				stateName := strings.ToUpper(info.State)
@@ -407,8 +421,6 @@ func runWatch(ctx context.Context, options watchOptions, services watchServices,
 			}
 			state.eventsSeeded = true
 		}
-		lastRoundStartedAt = roundStartedAt
-
 		// Log only sustained failures and announce recovery once.
 		if roundFailed {
 			if failedRounds == 0 {
@@ -516,7 +528,7 @@ func rememberWatchEvent(states map[int]*watchPRState, pullRequestNumber int, id 
 func watchReviewDecision(reviews []comment.Review) string {
 	latestByReviewer := make(map[string]comment.Review, len(reviews))
 	for _, review := range reviews {
-		if strings.EqualFold(review.State, "PENDING") {
+		if strings.EqualFold(review.State, "PENDING") || strings.EqualFold(review.State, "COMMENTED") {
 			continue
 		}
 		reviewerLogin := strings.ToLower(review.Author)
