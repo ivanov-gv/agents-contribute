@@ -144,14 +144,14 @@ type prQuery struct {
 }
 
 // Get returns rich PR info by number
-func (s *Service) Get(number int) (*Info, error) {
+func (s *Service) Get(ctx context.Context, number int) (*Info, error) {
 	var query prQuery
 	variables := map[string]interface{}{
 		"owner":  githubv4.String(s.owner),
 		"repo":   githubv4.String(s.repo),
 		"number": githubv4.Int(number), //nolint:gosec // PR numbers fit in int32
 	}
-	if err := s.gql.Query(context.Background(), &query, variables); err != nil {
+	if err := s.gql.Query(ctx, &query, variables); err != nil {
 		return nil, fmt.Errorf("gql.Query [number=%d]: %w", number, err)
 	}
 	return fromPRNode(&query.Repository.PullRequest), nil

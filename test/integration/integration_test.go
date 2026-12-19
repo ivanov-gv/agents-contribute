@@ -19,7 +19,6 @@ import (
 	"strings"
 	"testing"
 
-	ghrest "github.com/google/go-github/v69/github"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
@@ -58,7 +57,7 @@ func (s *Suite) SetupSuite() {
 		s.T().Skip("GH_CONTRIBUTE_TOKEN not set — skipping real API integration tests")
 	}
 	gql := githubclient.NewGraphQLClient(token)
-	rest := ghrest.NewClient(nil).WithAuthToken(token)
+	rest := githubclient.NewRESTClient(token)
 	s.prService = pr.NewService(gql, realOwner, realRepo)
 	s.commentService = comment.NewService(gql, rest, realOwner, realRepo)
 	s.reviewService = review.NewService(gql, realOwner, realRepo)

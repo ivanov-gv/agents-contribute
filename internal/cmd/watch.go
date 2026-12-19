@@ -25,6 +25,7 @@ const (
 	watchErrorBackoffBase    = 5 * time.Second
 	maxRememberedWatchEvents = 10000
 	watchFailureThreshold    = 3
+	watchCommentSinceOverlap = 5 * time.Second
 )
 
 func (a *app) newWatchCmd() *cobra.Command {
@@ -54,12 +55,15 @@ func (a *app) newWatchCmd() *cobra.Command {
 				}
 				ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 				defer stop()
-				return a.watchLoop(ctx, number, interval)
+				if err := a.watchLoop(ctx, number, interval); err != nil {
+					return fmt.Errorf("a.watchLoop [pr=%d interval=%s]: %w", number, interval, err)
+				}
+				return nil
 			}
 
 			pullRequestNumbers, err := parseWatchPRNumbers(args, prNumber)
 			if err != nil {
-				return err
+				return fmt.Errorf("parseWatchPRNumbers [arguments=%q flagPR=%d]: %w", args, prNumber, err)
 			}
 			if len(pullRequestNumbers) == 0 {
 				number, resolveErr := a.resolvePR(prNumber)
@@ -71,7 +75,7 @@ func (a *app) newWatchCmd() *cobra.Command {
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer stop()
-			return runWatch(ctx, watchOptions{
+			err = runWatch(ctx, watchOptions{
 				pullRequestNumbers: pullRequestNumbers,
 				checkName:          checkName,
 				interval:           interval,
@@ -82,6 +86,10 @@ func (a *app) newWatchCmd() *cobra.Command {
 				owner:        a.cfg.Owner,
 				repo:         a.cfg.Repo,
 			}, cmd.OutOrStdout())
+			if err != nil {
+				return fmt.Errorf("runWatch [prs=%v]: %w", pullRequestNumbers, err)
+			}
+			return nil
 		},
 	}
 
@@ -97,18 +105,21 @@ func (a *app) newWatchCmd() *cobra.Command {
 // and caps knownIDs to avoid unbounded memory growth.
 func (a *app) watchLoop(ctx context.Context, prNumber int, interval time.Duration) error {
 	// get initial state
-	known, err := a.commentService.List(prNumber)
+	lastRoundStartedAt := time.Now()
+	known, err := a.commentService.ListForWatch(ctx, prNumber, lastRoundStartedAt.Add(-watchCommentSinceOverlap))
 	if err != nil {
-		return fmt.Errorf("commentService.List [pr=%d]: %w", prNumber, err)
+		return fmt.Errorf("commentService.ListForWatch [pr=%d]: %w", prNumber, err)
 	}
 
 	// build set of known comment/review IDs (capped ring-buffer style)
 	knownIDs := make(map[int64]bool)
+	knownIDOrder := make([]int64, 0, watchMaxKnownIDs)
+	knownIDOrderHead := 0
 	for _, c := range known.IssueComments {
-		knownIDs[c.DatabaseID] = true
+		addKnownID(knownIDs, c.DatabaseID, &knownIDOrder, &knownIDOrderHead)
 	}
 	for _, r := range known.Reviews {
-		knownIDs[r.DatabaseID] = true
+		addKnownID(knownIDs, r.DatabaseID, &knownIDOrder, &knownIDOrderHead)
 	}
 
 	fmt.Printf("watching PR #%d (interval %s, %d existing items)\n", prNumber, interval, len(knownIDs))
@@ -123,12 +134,14 @@ func (a *app) watchLoop(ctx context.Context, prNumber int, interval time.Duratio
 		case <-time.After(backoff):
 		}
 
-		current, err := a.commentService.List(prNumber)
+		roundStartedAt := time.Now()
+		current, err := a.commentService.ListForWatch(ctx, prNumber, lastRoundStartedAt.Add(-watchCommentSinceOverlap))
+		lastRoundStartedAt = roundStartedAt
 		if err != nil {
 			consecErrors++
 			fmt.Printf("error polling (attempt %d/%d): %v\n", consecErrors, watchMaxConsecErrors, err)
 			if consecErrors >= watchMaxConsecErrors {
-				return fmt.Errorf("commentService.List [pr=%d]: %d consecutive errors, last: %w",
+				return fmt.Errorf("commentService.ListForWatch [pr=%d]: %d consecutive errors, last: %w",
 					prNumber, consecErrors, err)
 			}
 			backoff = watchErrorBackoffBase * time.Duration(consecErrors)
@@ -141,8 +154,10 @@ func (a *app) watchLoop(ctx context.Context, prNumber int, interval time.Duratio
 
 		// detect new issue comments
 		for _, c := range current.IssueComments {
-			if !knownIDs[c.DatabaseID] {
-				addKnownID(knownIDs, c.DatabaseID)
+			if current.ViewerLogin != "" && sameWatchAuthor(c.Author, current.ViewerLogin) {
+				continue
+			}
+			if addKnownID(knownIDs, c.DatabaseID, &knownIDOrder, &knownIDOrderHead) {
 				fmt.Printf("\n--- new comment #%d by @%s at %s ---\n%s\n",
 					c.DatabaseID, c.Author, c.CreatedAt, c.Body)
 			}
@@ -150,8 +165,10 @@ func (a *app) watchLoop(ctx context.Context, prNumber int, interval time.Duratio
 
 		// detect new reviews
 		for _, r := range current.Reviews {
-			if !knownIDs[r.DatabaseID] {
-				addKnownID(knownIDs, r.DatabaseID)
+			if current.ViewerLogin != "" && sameWatchAuthor(r.Author, current.ViewerLogin) {
+				continue
+			}
+			if addKnownID(knownIDs, r.DatabaseID, &knownIDOrder, &knownIDOrderHead) {
 				fmt.Printf("\n--- new review #%d (%s) by @%s at %s ---\n",
 					r.DatabaseID, r.State, r.Author, r.CreatedAt)
 				if r.Body != "" {
@@ -166,25 +183,31 @@ func (a *app) watchLoop(ctx context.Context, prNumber int, interval time.Duratio
 	}
 }
 
-// addKnownID adds id to the set, evicting the oldest entry when the cap is reached.
-// This prevents knownIDs from growing unboundedly over long-running watch sessions.
-func addKnownID(ids map[int64]bool, id int64) {
+// addKnownID adds an unseen ID and evicts the oldest entry when the cap is reached.
+func addKnownID(ids map[int64]bool, id int64, order *[]int64, orderHead *int) bool {
+	if ids[id] {
+		return false
+	}
 	if len(ids) >= watchMaxKnownIDs {
-		// evict an arbitrary entry (map iteration order is random in Go)
-		for old := range ids {
-			delete(ids, old)
-			break
-		}
+		oldestID := (*order)[*orderHead]
+		delete(ids, oldestID)
+		*orderHead = *orderHead + 1
 	}
 	ids[id] = true
+	*order = append(*order, id)
+	if *orderHead >= watchMaxKnownIDs/2 && *orderHead*2 >= len(*order) {
+		*order = append([]int64(nil), (*order)[*orderHead:]...)
+		*orderHead = 0
+	}
+	return true
 }
 
 type watchPullRequestReader interface {
-	Get(number int) (*prservice.Info, error)
+	Get(ctx context.Context, number int) (*prservice.Info, error)
 }
 
 type watchCommentReader interface {
-	List(prNumber int) (*comment.CommentsResult, error)
+	ListForWatch(ctx context.Context, prNumber int, since time.Time) (*comment.CommentsResult, error)
 }
 
 type watchCheckRunReader interface {
@@ -211,6 +234,11 @@ type watchPRState struct {
 	eventsSeeded bool
 }
 
+type watchEventReference struct {
+	pullRequestNumber int
+	id                int64
+}
+
 func parseWatchPRNumbers(arguments []string, flagPR int) ([]int, error) {
 	pullRequestNumbers := make([]int, 0, len(arguments)+1)
 	if flagPR > 0 {
@@ -224,7 +252,10 @@ func parseWatchPRNumbers(arguments []string, flagPR int) ([]int, error) {
 	}
 	for _, argument := range arguments {
 		number, err := strconv.Atoi(argument)
-		if err != nil || number <= 0 || strconv.Itoa(number) != argument {
+		if err != nil {
+			return nil, fmt.Errorf("%w [pr='%s']: strconv.Atoi [s='%s']: %w", ErrInvalidPRNumber, argument, argument, err)
+		}
+		if number <= 0 || strconv.Itoa(number) != argument {
 			return nil, fmt.Errorf("%w [pr='%s']", ErrInvalidPRNumber, argument)
 		}
 		if _, ok := seen[number]; ok {
@@ -250,19 +281,26 @@ func runWatch(ctx context.Context, options watchOptions, services watchServices,
 	ticker := time.NewTicker(options.interval)
 	defer ticker.Stop()
 
-	var rememberedEvents int
+	eventOrder := make([]watchEventReference, 0, maxRememberedWatchEvents)
+	eventOrderHead := 0
 	var failedRounds int
 	var failureSince time.Time
 	var firstFailure string
 	failureReported := false
+	lastRoundStartedAt := time.Now()
 	for {
+		roundStartedAt := time.Now()
+		since := lastRoundStartedAt.Add(-watchCommentSinceOverlap)
 		// Poll every PR and report only status changes.
 		allClosed := true
 		roundFailed := false
 		var firstRoundError error
 		for _, number := range options.pullRequestNumbers {
 			state := states[number]
-			info, err := services.pullRequests.Get(number)
+			info, err := services.pullRequests.Get(ctx, number)
+			checkResult := watchCheckNone
+			failedChecks := []string(nil)
+			checkRunsSucceeded := true
 			if err != nil {
 				roundFailed = true
 				if firstRoundError == nil {
@@ -278,11 +316,10 @@ func runWatch(ctx context.Context, options watchOptions, services watchServices,
 				if stateName != "CLOSED" && stateName != "MERGED" {
 					allClosed = false
 				}
-				checkResult := "none"
-				failedChecks := []string(nil)
 				if info.HeadCommitSHA != "" {
 					checkRuns, checkErr := services.checkRuns.CheckRuns(ctx, services.owner, services.repo, info.HeadCommitSHA)
 					if checkErr != nil {
+						checkRunsSucceeded = false
 						roundFailed = true
 						if firstRoundError == nil {
 							firstRoundError = fmt.Errorf("checkRunService.CheckRuns [pr=%d headSHA='%s']: %w", number, info.HeadCommitSHA, checkErr)
@@ -291,6 +328,22 @@ func runWatch(ctx context.Context, options watchOptions, services watchServices,
 						checkResult, failedChecks = watchCheckResult(checkRuns, info.HeadCommitSHA, options.checkName)
 					}
 				}
+			}
+
+			// Seed the first successful event list, then emit each new event once.
+			// Each PR round uses two GraphQL requests (state and comments/reviews) and one REST checks request at most.
+			comments, err := services.comments.ListForWatch(ctx, number, since)
+			commentsLoaded := err == nil
+			if err != nil {
+				roundFailed = true
+				if firstRoundError == nil {
+					firstRoundError = fmt.Errorf("commentService.ListForWatch [pr=%d since='%s']: %w", number, since.UTC().Format(time.RFC3339), err)
+				}
+			} else if comments == nil {
+				comments = &comment.CommentsResult{}
+			}
+			if info != nil && info.State != "" && checkRunsSucceeded && (info.ReviewDecision != "" || commentsLoaded) {
+				stateName := strings.ToUpper(info.State)
 				headSHA := info.HeadCommitSHA
 				if headSHA == "" {
 					headSHA = "none"
@@ -299,13 +352,13 @@ func runWatch(ctx context.Context, options watchOptions, services watchServices,
 				}
 				reviewDecision := info.ReviewDecision
 				if reviewDecision == "" {
-					reviewDecision = "none"
+					reviewDecision = watchReviewDecision(comments.Reviews)
 				}
 				mergeState := info.MergeState
 				if mergeState == "" {
 					mergeState = "none"
 				}
-				summary := "PR #" + strconv.Itoa(number) + " " + stateName + " head=" + headSHA + " review=" + reviewDecision + " merge=" + mergeState + " check=" + checkResult
+				summary := "PR #" + strconv.Itoa(number) + " " + stateName + " head=" + headSHA + " review=" + reviewDecision + " merge=" + mergeState + " check=" + string(checkResult)
 				if len(failedChecks) > 0 {
 					summary = summary + " failed=[" + strings.Join(failedChecks, ", ") + "]"
 				}
@@ -316,27 +369,14 @@ func runWatch(ctx context.Context, options watchOptions, services watchServices,
 					state.lastSummary = summary
 				}
 			}
-
-			// Seed the first successful event list, then emit each new event once.
-			comments, err := services.comments.List(number)
 			if err != nil {
-				roundFailed = true
-				if firstRoundError == nil {
-					firstRoundError = fmt.Errorf("commentService.List [pr=%d]: %w", number, err)
-				}
 				continue
 			}
-			if comments == nil {
-				comments = &comment.CommentsResult{}
-			}
 			for _, issueComment := range comments.IssueComments {
-				if strings.EqualFold(issueComment.Author, comments.ViewerLogin) {
+				if comments.ViewerLogin != "" && sameWatchAuthor(issueComment.Author, comments.ViewerLogin) {
 					continue
 				}
-				added, rememberErr := rememberWatchEvent(state.eventIDs, issueComment.DatabaseID, &rememberedEvents)
-				if rememberErr != nil {
-					return fmt.Errorf("rememberWatchEvent [pr=%d commentID=%d]: %w", number, issueComment.DatabaseID, rememberErr)
-				}
+				added := rememberWatchEvent(states, number, issueComment.DatabaseID, &eventOrder, &eventOrderHead)
 				if added && state.eventsSeeded {
 					line := "PR #" + strconv.Itoa(number) + " comment by " + watchAuthor(issueComment.Author)
 					if body := watchEventBody(issueComment.Body); body != "" {
@@ -348,13 +388,10 @@ func runWatch(ctx context.Context, options watchOptions, services watchServices,
 				}
 			}
 			for _, review := range comments.Reviews {
-				if strings.EqualFold(review.Author, comments.ViewerLogin) {
+				if comments.ViewerLogin != "" && sameWatchAuthor(review.Author, comments.ViewerLogin) {
 					continue
 				}
-				added, rememberErr := rememberWatchEvent(state.eventIDs, review.DatabaseID, &rememberedEvents)
-				if rememberErr != nil {
-					return fmt.Errorf("rememberWatchEvent [pr=%d reviewID=%d]: %w", number, review.DatabaseID, rememberErr)
-				}
+				added := rememberWatchEvent(states, number, review.DatabaseID, &eventOrder, &eventOrderHead)
 				if added && state.eventsSeeded {
 					line := "PR #" + strconv.Itoa(number) + " review " + review.State + " by " + watchAuthor(review.Author)
 					if body := watchEventBody(review.Body); body != "" {
@@ -367,6 +404,7 @@ func runWatch(ctx context.Context, options watchOptions, services watchServices,
 			}
 			state.eventsSeeded = true
 		}
+		lastRoundStartedAt = roundStartedAt
 
 		// Log only sustained failures and announce recovery once.
 		if roundFailed {
@@ -405,7 +443,16 @@ func runWatch(ctx context.Context, options watchOptions, services watchServices,
 	}
 }
 
-func watchCheckResult(checkRuns []pr.CheckRun, headSHA, requiredCheck string) (string, []string) {
+type watchCheckStatus string
+
+const (
+	watchCheckNone    watchCheckStatus = "none"
+	watchCheckPending watchCheckStatus = "pending"
+	watchCheckPass    watchCheckStatus = "pass"
+	watchCheckFail    watchCheckStatus = "fail"
+)
+
+func watchCheckResult(checkRuns []pr.CheckRun, headSHA, requiredCheck string) (watchCheckStatus, []string) {
 	latestByName := make(map[string]pr.CheckRun, len(checkRuns))
 	for _, checkRun := range checkRuns {
 		if checkRun.HeadSHA != headSHA {
@@ -417,37 +464,83 @@ func watchCheckResult(checkRuns []pr.CheckRun, headSHA, requiredCheck string) (s
 	}
 	failedNames := make([]string, 0)
 	for name, checkRun := range latestByName {
-		if checkRun.Status == "completed" && checkRun.Conclusion != "success" {
+		if strings.EqualFold(checkRun.Status, "completed") && !passingCheckConclusion(checkRun.Conclusion) {
 			failedNames = append(failedNames, name)
 		}
 	}
 	sort.Strings(failedNames)
 	checkRun, exists := latestByName[requiredCheck]
 	if !exists {
-		return "none", failedNames
+		return watchCheckNone, failedNames
 	}
-	if checkRun.Status != "completed" {
-		return "pending", failedNames
+	if !strings.EqualFold(checkRun.Status, "completed") {
+		return watchCheckPending, failedNames
 	}
-	if checkRun.Conclusion == "success" {
-		return "pass", failedNames
+	if passingCheckConclusion(checkRun.Conclusion) {
+		return watchCheckPass, failedNames
 	}
-	return "fail", failedNames
+	return watchCheckFail, failedNames
 }
 
-func rememberWatchEvent(ids map[int64]struct{}, id int64, rememberedEvents *int) (bool, error) {
-	if id == 0 {
-		return false, nil
+func passingCheckConclusion(conclusion string) bool {
+	switch strings.ToLower(conclusion) {
+	case "success", "skipped", "neutral":
+		return true
+	default:
+		return false
 	}
-	if _, exists := ids[id]; exists {
-		return false, nil
+}
+
+func rememberWatchEvent(states map[int]*watchPRState, pullRequestNumber int, id int64, eventOrder *[]watchEventReference, eventOrderHead *int) bool {
+	state := states[pullRequestNumber]
+	if _, exists := state.eventIDs[id]; exists {
+		return false
 	}
-	if *rememberedEvents >= maxRememberedWatchEvents {
-		return false, ErrWatchEventLimit
+	if len(*eventOrder)-*eventOrderHead >= maxRememberedWatchEvents {
+		oldest := (*eventOrder)[*eventOrderHead]
+		delete(states[oldest.pullRequestNumber].eventIDs, oldest.id)
+		*eventOrderHead = *eventOrderHead + 1
 	}
-	ids[id] = struct{}{}
-	*rememberedEvents++
-	return true, nil
+	state.eventIDs[id] = struct{}{}
+	*eventOrder = append(*eventOrder, watchEventReference{pullRequestNumber: pullRequestNumber, id: id})
+	if *eventOrderHead >= 1024 && *eventOrderHead*2 >= len(*eventOrder) {
+		*eventOrder = append([]watchEventReference(nil), (*eventOrder)[*eventOrderHead:]...)
+		*eventOrderHead = 0
+	}
+	return true
+}
+
+func watchReviewDecision(reviews []comment.Review) string {
+	latestByReviewer := make(map[string]comment.Review, len(reviews))
+	for _, review := range reviews {
+		if strings.EqualFold(review.State, "PENDING") {
+			continue
+		}
+		reviewerLogin := strings.ToLower(review.Author)
+		if reviewerLogin == "" {
+			reviewerLogin = strconv.FormatInt(review.DatabaseID, 10)
+		}
+		latestReview, exists := latestByReviewer[reviewerLogin]
+		if !exists || review.CreatedAt > latestReview.CreatedAt || review.CreatedAt == latestReview.CreatedAt && review.DatabaseID > latestReview.DatabaseID {
+			latestByReviewer[reviewerLogin] = review
+		}
+	}
+	decision := "none"
+	for _, review := range latestByReviewer {
+		if strings.EqualFold(review.State, "CHANGES_REQUESTED") {
+			return "CHANGES_REQUESTED"
+		}
+		if strings.EqualFold(review.State, "APPROVED") {
+			decision = "APPROVED"
+		}
+	}
+	return decision
+}
+
+func sameWatchAuthor(author, viewerLogin string) bool {
+	authorSlug := strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(author), "app/"), "[bot]")
+	viewerSlug := strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(viewerLogin), "app/"), "[bot]")
+	return authorSlug == viewerSlug
 }
 
 func watchAuthor(author string) string {

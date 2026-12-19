@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -37,7 +39,7 @@ func (realWaitRunClock) Wait(ctx context.Context, interval time.Duration) error 
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return fmt.Errorf("context canceled while waiting: %w", ctx.Err())
+		return fmt.Errorf("ctx.Err: %w", ctx.Err())
 	case <-timer.C:
 		return nil
 	}
@@ -71,7 +73,7 @@ func (a *app) newWaitRunCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			if !command.Flags().Changed("sha") {
-				return fmt.Errorf("%w", ErrHeadSHARequired)
+				return ErrHeadSHARequired
 			}
 			if !validHeadSHA(headSHA) {
 				return fmt.Errorf("%w [sha='%s']", ErrInvalidHeadSHA, headSHA)
@@ -90,7 +92,10 @@ func (a *app) newWaitRunCmd() *cobra.Command {
 			if interval <= 0 {
 				return fmt.Errorf("%w [interval='%s']", ErrInvalidWaitRunDuration, intervalString)
 			}
-			return waitForWorkflowRuns(command.Context(), a.workflowService, realWaitRunClock{}, command.OutOrStdout(), a.cfg.Owner, a.cfg.Repo, headSHA, workflowName, timeout, interval)
+			if err := waitForWorkflowRuns(command.Context(), a.workflowService, realWaitRunClock{}, command.OutOrStdout(), a.cfg.Owner, a.cfg.Repo, headSHA, workflowName, timeout, interval); err != nil {
+				return fmt.Errorf("waitForWorkflowRuns [owner='%s' repo='%s' headSHA='%s' workflow='%s']: %w", a.cfg.Owner, a.cfg.Repo, headSHA, workflowName, err)
+			}
+			return nil
 		},
 	}
 	command.Flags().StringVar(&headSHA, "sha", "", "Commit SHA to wait for")
@@ -102,47 +107,154 @@ func (a *app) newWaitRunCmd() *cobra.Command {
 
 func waitForWorkflowRuns(ctx context.Context, source workflowRunReader, clock waitRunClock, output io.Writer, owner, repo, headSHA, workflowName string, timeout, interval time.Duration) error {
 	deadline := clock.Now().Add(timeout)
+	var lastCompletedWorkflowNames []string
+	completedWorkflowPolls := 0
+	consecutiveAPIErrors := 0
+	var failureSince time.Time
+	var lastAPIErr error
+	failureReported := false
 	for {
-		if clock.Now().After(deadline) {
-			return workflowRunTimeout(timeout)
-		}
+		pollStartedAt := clock.Now()
 		runs, err := source.RunsForCommit(ctx, owner, repo, headSHA, workflowName)
 		if err != nil {
-			return fmt.Errorf("workflowService.RunsForCommit [owner='%s' repo='%s' headSHA='%s' workflow='%s']: %w", owner, repo, headSHA, workflowName, err)
+			lastAPIErr = fmt.Errorf("workflowService.RunsForCommit [owner='%s' repo='%s' headSHA='%s' workflow='%s']: %w", owner, repo, headSHA, workflowName, err)
+			lastCompletedWorkflowNames = nil
+			completedWorkflowPolls = 0
+			if consecutiveAPIErrors == 0 {
+				failureSince = clock.Now().UTC()
+				failureReported = false
+			}
+			consecutiveAPIErrors++
+			if consecutiveAPIErrors >= watchFailureThreshold && !failureReported {
+				line := strings.Join(strings.Fields(lastAPIErr.Error()), " ")
+				if _, writeErr := fmt.Fprintf(output, "wait-run: GitHub failing since %s: %s\n", failureSince.Format(time.RFC3339), line); writeErr != nil {
+					return fmt.Errorf("fmt.Fprintf [output='wait-run API failure']: %w", writeErr)
+				}
+				failureReported = true
+			}
+			observedAt := clock.Now()
+			if pollStartedAt.After(deadline) {
+				return fmt.Errorf("waitRunGitHubUnreachable [since='%s']: %w", failureSince.Format(time.RFC3339), waitRunGitHubUnreachable(failureSince, lastAPIErr))
+			}
+			waitInterval, waitErr := waitRunUntilNextPoll(ctx, clock, observedAt, deadline, interval)
+			if waitErr != nil {
+				return fmt.Errorf("waitRunClock.Wait [interval=%s]: %w", waitInterval, waitErr)
+			}
+			continue
 		}
+		consecutiveAPIErrors = 0
+		lastAPIErr = nil
+		failureReported = false
 		observedAt := clock.Now()
+		if workflowName != "" {
+			matchingRuns := make([]workflowmodel.Run, 0, len(runs))
+			for _, run := range runs {
+				if run.Name == workflowName {
+					matchingRuns = append(matchingRuns, run)
+				}
+			}
+			runs = matchingRuns
+		}
+		runs = newestWorkflowRuns(runs)
 		if len(runs) > 0 && workflowRunsCompleted(runs) {
-			if observedAt.After(deadline) {
-				return workflowRunTimeout(timeout)
+			workflowNames := namesForWorkflowRuns(runs)
+			if workflowName == "" {
+				if slices.Equal(lastCompletedWorkflowNames, workflowNames) {
+					completedWorkflowPolls++
+				} else {
+					lastCompletedWorkflowNames = workflowNames
+					completedWorkflowPolls = 1
+				}
+			} else {
+				completedWorkflowPolls = 2
 			}
 			allSuccessful := true
 			for _, run := range runs {
-				name := run.Name
-				if name == "" {
-					name = "unknown"
-				}
-				if _, writeErr := fmt.Fprintf(output, "%s %s %s\n", name, run.Conclusion, run.URL); writeErr != nil {
-					return fmt.Errorf("fmt.Fprintf [output='workflow run']: %w", writeErr)
-				}
 				if !strings.EqualFold(run.Conclusion, "success") {
 					allSuccessful = false
 				}
 			}
 			if !allSuccessful {
+				if err := printWorkflowRuns(output, runs); err != nil {
+					return fmt.Errorf("printWorkflowRuns [runCount=%d]: %w", len(runs), err)
+				}
 				return &commandExitError{exitCode: 1, err: fmt.Errorf("%w [headSHA='%s']", ErrWorkflowRunFailed, headSHA)}
 			}
-			return nil
+			if completedWorkflowPolls >= 2 {
+				if err := printWorkflowRuns(output, runs); err != nil {
+					return fmt.Errorf("printWorkflowRuns [runCount=%d]: %w", len(runs), err)
+				}
+				return nil
+			}
+		} else {
+			lastCompletedWorkflowNames = nil
+			completedWorkflowPolls = 0
 		}
-		if !observedAt.Before(deadline) {
-			return workflowRunTimeout(timeout)
+		if pollStartedAt.After(deadline) {
+			return fmt.Errorf("workflowRunTimeout [timeout=%s]: %w", timeout, workflowRunTimeout(timeout))
 		}
-		waitInterval := interval
-		if remaining := deadline.Sub(observedAt); remaining < waitInterval {
-			waitInterval = remaining
+		waitInterval, waitErr := waitRunUntilNextPoll(ctx, clock, observedAt, deadline, interval)
+		if waitErr != nil {
+			return fmt.Errorf("waitRunClock.Wait [interval=%s]: %w", waitInterval, waitErr)
 		}
-		if err := clock.Wait(ctx, waitInterval); err != nil {
-			return fmt.Errorf("waitRunClock.Wait [interval=%s]: %w", waitInterval, err)
+	}
+}
+
+func waitRunUntilNextPoll(ctx context.Context, clock waitRunClock, observedAt, deadline time.Time, interval time.Duration) (time.Duration, error) {
+	waitInterval := interval
+	if remaining := deadline.Sub(observedAt); remaining < waitInterval {
+		waitInterval = remaining
+	}
+	if waitInterval <= 0 {
+		waitInterval = time.Nanosecond
+	}
+	return waitInterval, clock.Wait(ctx, waitInterval)
+}
+
+func newestWorkflowRuns(runs []workflowmodel.Run) []workflowmodel.Run {
+	latestByName := make(map[string]workflowmodel.Run, len(runs))
+	for _, run := range runs {
+		latestRun, exists := latestByName[run.Name]
+		if !exists || run.RunNumber > latestRun.RunNumber || run.RunNumber == latestRun.RunNumber && run.CreatedAt.After(latestRun.CreatedAt) {
+			latestByName[run.Name] = run
 		}
+	}
+	latestRuns := make([]workflowmodel.Run, 0, len(latestByName))
+	for _, run := range latestByName {
+		latestRuns = append(latestRuns, run)
+	}
+	sort.Slice(latestRuns, func(left, right int) bool {
+		return latestRuns[left].Name < latestRuns[right].Name
+	})
+	return latestRuns
+}
+
+func namesForWorkflowRuns(runs []workflowmodel.Run) []string {
+	names := make([]string, 0, len(runs))
+	for _, run := range runs {
+		names = append(names, run.Name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func printWorkflowRuns(output io.Writer, runs []workflowmodel.Run) error {
+	for _, run := range runs {
+		name := run.Name
+		if name == "" {
+			name = "unknown"
+		}
+		if _, err := fmt.Fprintf(output, "%s %s %s\n", name, run.Conclusion, run.URL); err != nil {
+			return fmt.Errorf("fmt.Fprintf [output='workflow run']: %w", err)
+		}
+	}
+	return nil
+}
+
+func waitRunGitHubUnreachable(failureSince time.Time, err error) error {
+	return &commandExitError{
+		exitCode: 3,
+		err:      fmt.Errorf("%w [since='%s']: %w", ErrGitHubUnreachable, failureSince.Format(time.RFC3339), err),
 	}
 }
 

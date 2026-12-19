@@ -1,6 +1,8 @@
 package github
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -198,6 +200,27 @@ func TestRateLimitTransport_RespectsRetryAfterHeader(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, int32(2), callCount.Load()) //nolint:mnd // 1 failure + 1 success
+}
+
+func TestRateLimitTransport_RetryWaitHonorsRequestContext(t *testing.T) {
+	var callCount atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		callCount.Add(1)
+		writer.Header().Set(retryAfterHeader, "60")
+		writer.WriteHeader(http.StatusTooManyRequests)
+		_, _ = writer.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+
+	client := &http.Client{Transport: makeTransport("token", http.DefaultTransport)}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+	_, err = client.Do(request)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, context.DeadlineExceeded))
+	assert.Equal(t, int32(1), callCount.Load())
 }
 
 func TestNewGraphQLClient_CreatesClient(t *testing.T) {

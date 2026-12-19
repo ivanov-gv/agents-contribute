@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/stretchr/testify/assert"
@@ -19,12 +20,12 @@ func (s *EdgeCaseSuite) TestReadPRAndComments() {
 	))
 
 	// fetch PR
-	info, err := s.prService.Get(42)
+	info, err := s.prService.Get(context.Background(), 42)
 	require.NoError(s.T(), err)
 	assert.Equal(s.T(), "PR with Comments", info.Title)
 
 	// fetch comments for the same PR
-	comments, err := s.commentService.List(42)
+	comments, err := s.commentService.List(context.Background(), 42)
 	require.NoError(s.T(), err)
 	require.Len(s.T(), comments.IssueComments, 1)
 	assert.Equal(s.T(), "Comment on PR 42", comments.IssueComments[0].Body)

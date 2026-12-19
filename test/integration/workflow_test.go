@@ -10,13 +10,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func (s *EdgeCaseSuite) TestPRStatusAndWorkflowRunClients() {
+func (s *EdgeCaseSuite) TestPRStatusClient() {
 	s.server.OnGraphQL(prQueryPattern, prData(42, "Feature", "OPEN"))
-	info, err := s.prService.Get(42)
+	info, err := s.prService.Get(context.Background(), 42)
 	require.NoError(s.T(), err)
 	assert.Equal(s.T(), "APPROVED", info.ReviewDecision)
 	assert.Equal(s.T(), "CLEAN", info.MergeState)
+}
 
+func (s *EdgeCaseSuite) TestWorkflowRunClient() {
 	s.server.OnREST(http.MethodGet, "/repos/testowner/testrepo/actions/runs", http.StatusOK, map[string]interface{}{
 		"total_count": 2,
 		"workflow_runs": []interface{}{
@@ -30,7 +32,9 @@ func (s *EdgeCaseSuite) TestPRStatusAndWorkflowRunClients() {
 	assert.Equal(s.T(), "CI gate", runs[0].Name)
 	assert.Equal(s.T(), "success", runs[0].Conclusion)
 	assert.Equal(s.T(), "https://example.test/ci", runs[0].URL)
+}
 
+func (s *EdgeCaseSuite) TestCheckRunClient() {
 	s.server.OnREST(http.MethodGet, "/repos/testowner/testrepo/commits/abc123/check-runs", http.StatusOK, map[string]interface{}{
 		"total_count": 1,
 		"check_runs": []interface{}{

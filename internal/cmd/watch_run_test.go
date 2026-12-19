@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -25,10 +24,12 @@ func TestWatchCmd_HasCheckFlag(t *testing.T) {
 }
 
 func TestWaitRunCommand_Help(t *testing.T) {
-	command := exec.Command("go", "run", "../../cmd/contribute", "wait-run", "--help")
-	output, err := command.CombinedOutput()
-	require.NoError(t, err, string(output))
-	assert.Contains(t, string(output), "--sha")
+	command := (&app{}).newWaitRunCmd()
+	command.SetArgs([]string{"--help"})
+	var output bytes.Buffer
+	command.SetOut(&output)
+	require.NoError(t, command.Execute())
+	assert.Contains(t, output.String(), "--sha")
 }
 
 func TestParseWatchPRNumbers(t *testing.T) {
@@ -65,17 +66,74 @@ func TestWatchCheckResult(t *testing.T) {
 			{Name: "old failure", HeadSHA: "previous", Status: "completed", Conclusion: "failure"},
 		}
 		result, failures := watchCheckResult(checkRuns, "current", "CI gate")
-		assert.Equal(t, "pass", result)
+		assert.Equal(t, watchCheckPass, result)
 		assert.Equal(t, []string{"lint"}, failures)
 	})
 
 	t.Run("reports a missing and a pending required check", func(t *testing.T) {
 		checkRuns := []prmodel.CheckRun{{Name: "CI gate", HeadSHA: "current", Status: "in_progress"}}
 		result, _ := watchCheckResult(checkRuns, "current", "CI gate")
-		assert.Equal(t, "pending", result)
+		assert.Equal(t, watchCheckPending, result)
 		result, _ = watchCheckResult(checkRuns, "current", "other")
-		assert.Equal(t, "none", result)
+		assert.Equal(t, watchCheckNone, result)
 	})
+
+	t.Run("treats skipped and neutral conclusions as passing", func(t *testing.T) {
+		checkRuns := []prmodel.CheckRun{
+			{Name: "CI gate", HeadSHA: "current", Status: "completed", Conclusion: "skipped"},
+			{Name: "docs", HeadSHA: "current", Status: "completed", Conclusion: "neutral"},
+		}
+		result, failures := watchCheckResult(checkRuns, "current", "CI gate")
+		assert.Equal(t, watchCheckPass, result)
+		assert.Empty(t, failures)
+	})
+}
+
+func TestWatchReviewDecision(t *testing.T) {
+	reviews := []comment.Review{
+		{DatabaseID: 1, Author: "alice", State: "APPROVED", CreatedAt: "2026-01-01T00:00:00Z"},
+		{DatabaseID: 2, Author: "alice", State: "COMMENTED", CreatedAt: "2026-01-02T00:00:00Z"},
+		{DatabaseID: 3, Author: "bob", State: "APPROVED", CreatedAt: "2026-01-01T00:00:00Z"},
+		{DatabaseID: 4, Author: "carol", State: "PENDING", CreatedAt: "2026-01-03T00:00:00Z"},
+	}
+	assert.Equal(t, "APPROVED", watchReviewDecision(reviews))
+	reviews = append(reviews, comment.Review{DatabaseID: 5, Author: "alice", State: "CHANGES_REQUESTED", CreatedAt: "2026-01-03T00:00:00Z"})
+	assert.Equal(t, "CHANGES_REQUESTED", watchReviewDecision(reviews))
+	assert.Equal(t, "none", watchReviewDecision([]comment.Review{{Author: "alice", State: "PENDING"}}))
+}
+
+func TestSameWatchAuthorMatchesAppAliases(t *testing.T) {
+	assert.True(t, sameWatchAuthor("app/example", "example[bot]"))
+	assert.True(t, sameWatchAuthor("example[bot]", "app/example"))
+	assert.False(t, sameWatchAuthor("example", "other[bot]"))
+}
+
+func TestRememberWatchEventEvictsOldestAndRemembersZero(t *testing.T) {
+	states := map[int]*watchPRState{1: {eventIDs: make(map[int64]struct{})}}
+	eventOrder := make([]watchEventReference, 0, maxRememberedWatchEvents)
+	eventOrderHead := 0
+	for eventID := range maxRememberedWatchEvents {
+		require.True(t, rememberWatchEvent(states, 1, int64(eventID), &eventOrder, &eventOrderHead))
+	}
+	assert.False(t, rememberWatchEvent(states, 1, 0, &eventOrder, &eventOrderHead))
+	require.True(t, rememberWatchEvent(states, 1, int64(maxRememberedWatchEvents), &eventOrder, &eventOrderHead))
+	assert.Len(t, states[1].eventIDs, maxRememberedWatchEvents)
+	assert.NotContains(t, states[1].eventIDs, int64(0))
+	assert.Contains(t, states[1].eventIDs, int64(maxRememberedWatchEvents))
+}
+
+func TestAddKnownIDEvictsOldestAndRemembersZero(t *testing.T) {
+	knownIDs := make(map[int64]bool, watchMaxKnownIDs)
+	knownIDOrder := make([]int64, 0, watchMaxKnownIDs)
+	knownIDOrderHead := 0
+	for eventID := range watchMaxKnownIDs {
+		assert.True(t, addKnownID(knownIDs, int64(eventID), &knownIDOrder, &knownIDOrderHead))
+	}
+	assert.False(t, addKnownID(knownIDs, 0, &knownIDOrder, &knownIDOrderHead))
+	assert.True(t, addKnownID(knownIDs, int64(watchMaxKnownIDs), &knownIDOrder, &knownIDOrderHead))
+	assert.Len(t, knownIDs, watchMaxKnownIDs)
+	assert.NotContains(t, knownIDs, int64(0))
+	assert.Contains(t, knownIDs, int64(watchMaxKnownIDs))
 }
 
 func TestRunWatchSeedsAndDeduplicatesEvents(t *testing.T) {
@@ -83,7 +141,7 @@ func TestRunWatchSeedsAndDeduplicatesEvents(t *testing.T) {
 	defer cancel()
 	var pullRequestCalls int
 	var commentCalls int
-	pullRequests := watchPullRequestReaderFunc(func(number int) (*prservice.Info, error) {
+	pullRequests := watchPullRequestReaderFunc(func(_ context.Context, number int) (*prservice.Info, error) {
 		if number != 41 {
 			return nil, errors.New("unexpected PR")
 		}
@@ -98,7 +156,7 @@ func TestRunWatchSeedsAndDeduplicatesEvents(t *testing.T) {
 			MergeState:     "CLEAN",
 		}, nil
 	})
-	comments := watchCommentReaderFunc(func(int) (*comment.CommentsResult, error) {
+	comments := watchCommentReaderFunc(func(context.Context, int, time.Time) (*comment.CommentsResult, error) {
 		commentCalls++
 		result := &comment.CommentsResult{
 			ViewerLogin: "viewer",
@@ -137,7 +195,7 @@ func TestRunWatchReportsAPIRecovery(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var pullRequestCalls int
-	pullRequests := watchPullRequestReaderFunc(func(int) (*prservice.Info, error) {
+	pullRequests := watchPullRequestReaderFunc(func(_ context.Context, _ int) (*prservice.Info, error) {
 		pullRequestCalls++
 		if pullRequestCalls == 5 {
 			cancel()
@@ -153,7 +211,7 @@ func TestRunWatchReportsAPIRecovery(t *testing.T) {
 		}
 		return nil, nil
 	})
-	comments := watchCommentReaderFunc(func(int) (*comment.CommentsResult, error) {
+	comments := watchCommentReaderFunc(func(context.Context, int, time.Time) (*comment.CommentsResult, error) {
 		return &comment.CommentsResult{}, nil
 	})
 	var output bytes.Buffer
@@ -169,9 +227,102 @@ func TestRunWatchReportsAPIRecovery(t *testing.T) {
 	assert.Contains(t, output.String(), "temporary API failure")
 }
 
+func TestRunWatchDoesNotPrintSummaryWhenCheckRunsFail(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var pullRequestCalls int
+	pullRequests := watchPullRequestReaderFunc(func(_ context.Context, _ int) (*prservice.Info, error) {
+		pullRequestCalls++
+		if pullRequestCalls == 2 {
+			cancel()
+		}
+		return &prservice.Info{State: "open", HeadCommitSHA: "headsha"}, nil
+	})
+	checkRuns := watchCheckRunReaderFunc(func(context.Context, string, string, string) ([]prmodel.CheckRun, error) {
+		return nil, errors.New("temporary check-run failure")
+	})
+	comments := watchCommentReaderFunc(func(context.Context, int, time.Time) (*comment.CommentsResult, error) {
+		return &comment.CommentsResult{}, nil
+	})
+	var output bytes.Buffer
+	err := runWatch(ctx, watchOptions{
+		pullRequestNumbers: []int{44},
+		checkName:          "CI gate",
+		interval:           time.Millisecond,
+	}, watchServices{
+		pullRequests: pullRequests,
+		comments:     comments,
+		checkRuns:    checkRuns,
+	}, &output)
+	require.NoError(t, err)
+	assert.NotContains(t, output.String(), "PR #44")
+}
+
+func TestRunWatchPreservesSummaryWhenCheckRunsFail(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var pullRequestCalls int
+	pullRequests := watchPullRequestReaderFunc(func(_ context.Context, _ int) (*prservice.Info, error) {
+		pullRequestCalls++
+		if pullRequestCalls == 3 {
+			cancel()
+		}
+		return &prservice.Info{State: "open", HeadCommitSHA: "headsha", ReviewDecision: "APPROVED"}, nil
+	})
+	var checkRunCalls int
+	checkRuns := watchCheckRunReaderFunc(func(context.Context, string, string, string) ([]prmodel.CheckRun, error) {
+		checkRunCalls++
+		if checkRunCalls == 2 {
+			return nil, errors.New("temporary check-run failure")
+		}
+		return []prmodel.CheckRun{{Name: "CI gate", HeadSHA: "headsha", Status: "completed", Conclusion: "success"}}, nil
+	})
+	comments := watchCommentReaderFunc(func(context.Context, int, time.Time) (*comment.CommentsResult, error) {
+		return &comment.CommentsResult{}, nil
+	})
+	var output bytes.Buffer
+	err := runWatch(ctx, watchOptions{
+		pullRequestNumbers: []int{46},
+		checkName:          "CI gate",
+		interval:           time.Millisecond,
+	}, watchServices{
+		pullRequests: pullRequests,
+		comments:     comments,
+		checkRuns:    checkRuns,
+	}, &output)
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(output.String(), "PR #46 "))
+}
+
+func TestRunWatchUsesLatestReviewDecisionFallback(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var pullRequestCalls int
+	pullRequests := watchPullRequestReaderFunc(func(_ context.Context, _ int) (*prservice.Info, error) {
+		pullRequestCalls++
+		if pullRequestCalls == 2 {
+			cancel()
+		}
+		return &prservice.Info{State: "open"}, nil
+	})
+	comments := watchCommentReaderFunc(func(context.Context, int, time.Time) (*comment.CommentsResult, error) {
+		return &comment.CommentsResult{Reviews: []comment.Review{
+			{Author: "reviewer", State: "APPROVED", CreatedAt: "2026-01-01T00:00:00Z"},
+			{Author: "reviewer", State: "CHANGES_REQUESTED", CreatedAt: "2026-01-02T00:00:00Z"},
+		}}, nil
+	})
+	var output bytes.Buffer
+	err := runWatch(ctx, watchOptions{pullRequestNumbers: []int{45}, interval: time.Millisecond}, watchServices{
+		pullRequests: pullRequests,
+		comments:     comments,
+	}, &output)
+	require.NoError(t, err)
+	assert.Contains(t, output.String(), "review=CHANGES_REQUESTED")
+}
+
 func TestRunWatchWaitsForEveryPRToClose(t *testing.T) {
-	var pullRequestCallsByNumber = map[int]int{}
-	pullRequests := watchPullRequestReaderFunc(func(number int) (*prservice.Info, error) {
+	pullRequestCallsByNumber := map[int]int{}
+	pullRequests := watchPullRequestReaderFunc(func(_ context.Context, number int) (*prservice.Info, error) {
 		pullRequestCallsByNumber[number]++
 		if number == 42 {
 			return &prservice.Info{State: "closed"}, nil
@@ -181,7 +332,7 @@ func TestRunWatchWaitsForEveryPRToClose(t *testing.T) {
 		}
 		return &prservice.Info{State: "merged"}, nil
 	})
-	comments := watchCommentReaderFunc(func(int) (*comment.CommentsResult, error) {
+	comments := watchCommentReaderFunc(func(context.Context, int, time.Time) (*comment.CommentsResult, error) {
 		return &comment.CommentsResult{}, nil
 	})
 	var output bytes.Buffer
@@ -241,36 +392,96 @@ func TestWaitForWorkflowRuns(t *testing.T) {
 		err := waitForWorkflowRuns(context.Background(), source, clock, &output, "owner", "repo", "abcdef1", "", 2*time.Second, time.Second)
 		require.ErrorIs(t, err, ErrWaitRunTimeout)
 		assert.Equal(t, 2, commandExitCode(err))
-		assert.Equal(t, 3, polls)
+		assert.Equal(t, 4, polls)
 	})
 
 	t.Run("accepts success first observed at the deadline", func(t *testing.T) {
 		polls := 0
+		clock := &fakeWaitRunClock{now: start, nowStep: 100 * time.Millisecond}
 		source := workflowRunReaderFunc(func(context.Context, string, string, string, string) ([]workflowmodel.Run, error) {
 			polls++
+			clock.now = clock.now.Add(400 * time.Millisecond)
 			if polls == 1 {
 				return nil, nil
 			}
 			return []workflowmodel.Run{{Name: "CI", Status: "completed", Conclusion: "success"}}, nil
 		})
-		clock := &fakeWaitRunClock{now: start}
 		var output bytes.Buffer
-		err := waitForWorkflowRuns(context.Background(), source, clock, &output, "owner", "repo", "abcdef1", "", time.Second, time.Second)
+		err := waitForWorkflowRuns(context.Background(), source, clock, &output, "owner", "repo", "abcdef1", "CI", time.Second, time.Second)
 		require.NoError(t, err)
 		assert.Equal(t, 2, polls)
 	})
+
+	t.Run("keeps polling after a transient GitHub error", func(t *testing.T) {
+		polls := 0
+		source := workflowRunReaderFunc(func(context.Context, string, string, string, string) ([]workflowmodel.Run, error) {
+			polls++
+			if polls <= 2 {
+				return nil, errors.New("temporary error")
+			}
+			return []workflowmodel.Run{{Name: "CI", Status: "completed", Conclusion: "success"}}, nil
+		})
+		clock := &fakeWaitRunClock{now: start}
+		var output bytes.Buffer
+		err := waitForWorkflowRuns(context.Background(), source, clock, &output, "owner", "repo", "abcdef1", "CI", time.Minute, time.Second)
+		require.NoError(t, err)
+		assert.Equal(t, 3, polls)
+		assert.NotContains(t, output.String(), "GitHub failing")
+	})
+
+	t.Run("returns exit three after repeated GitHub errors at the final poll", func(t *testing.T) {
+		source := workflowRunReaderFunc(func(context.Context, string, string, string, string) ([]workflowmodel.Run, error) {
+			return nil, errors.New("temporary error")
+		})
+		clock := &fakeWaitRunClock{now: start}
+		var output bytes.Buffer
+		err := waitForWorkflowRuns(context.Background(), source, clock, &output, "owner", "repo", "abcdef1", "", time.Second, time.Second)
+		require.ErrorIs(t, err, ErrGitHubUnreachable)
+		assert.Equal(t, 3, commandExitCode(err))
+		assert.Equal(t, 1, strings.Count(output.String(), "wait-run: GitHub failing since "))
+	})
+
+	t.Run("waits through pending runs until stable completed workflows", func(t *testing.T) {
+		polls := 0
+		source := workflowRunReaderFunc(func(context.Context, string, string, string, string) ([]workflowmodel.Run, error) {
+			polls++
+			if polls == 1 {
+				return []workflowmodel.Run{{Name: "CI", Status: "in_progress"}}, nil
+			}
+			return []workflowmodel.Run{{Name: "CI", Status: "completed", Conclusion: "success"}}, nil
+		})
+		clock := &fakeWaitRunClock{now: start}
+		var output bytes.Buffer
+		err := waitForWorkflowRuns(context.Background(), source, clock, &output, "owner", "repo", "abcdef1", "", time.Minute, time.Second)
+		require.NoError(t, err)
+		assert.Equal(t, 3, polls)
+	})
 }
 
-type watchPullRequestReaderFunc func(number int) (*prservice.Info, error)
-
-func (read watchPullRequestReaderFunc) Get(number int) (*prservice.Info, error) {
-	return read(number)
+func TestNewestWorkflowRunsKeepsLatestRunPerWorkflow(t *testing.T) {
+	runs := []workflowmodel.Run{
+		{Name: "CI", RunNumber: 4, Conclusion: "failure", CreatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)},
+		{Name: "Docs", RunNumber: 2, Conclusion: "success"},
+		{Name: "CI", RunNumber: 5, Conclusion: "success", CreatedAt: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)},
+		{Name: "CI", RunNumber: 5, Conclusion: "skipped", CreatedAt: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)},
+	}
+	latestRuns := newestWorkflowRuns(runs)
+	require.Len(t, latestRuns, 2)
+	assert.Equal(t, "CI", latestRuns[0].Name)
+	assert.Equal(t, "skipped", latestRuns[0].Conclusion)
+	assert.Equal(t, "Docs", latestRuns[1].Name)
 }
 
-type watchCommentReaderFunc func(prNumber int) (*comment.CommentsResult, error)
+type watchPullRequestReaderFunc func(ctx context.Context, number int) (*prservice.Info, error)
 
-func (read watchCommentReaderFunc) List(prNumber int) (*comment.CommentsResult, error) {
-	return read(prNumber)
+func (read watchPullRequestReaderFunc) Get(ctx context.Context, number int) (*prservice.Info, error) {
+	return read(ctx, number)
+}
+
+type watchCommentReaderFunc func(ctx context.Context, prNumber int, since time.Time) (*comment.CommentsResult, error)
+
+func (read watchCommentReaderFunc) ListForWatch(ctx context.Context, prNumber int, since time.Time) (*comment.CommentsResult, error) {
+	return read(ctx, prNumber, since)
 }
 
 type watchCheckRunReaderFunc func(ctx context.Context, owner, repo, ref string) ([]prmodel.CheckRun, error)
@@ -286,12 +497,15 @@ func (read workflowRunReaderFunc) RunsForCommit(ctx context.Context, owner, repo
 }
 
 type fakeWaitRunClock struct {
-	now   time.Time
-	polls int
+	now     time.Time
+	nowStep time.Duration
+	polls   int
 }
 
 func (clock *fakeWaitRunClock) Now() time.Time {
-	return clock.now
+	now := clock.now
+	clock.now = clock.now.Add(clock.nowStep)
+	return now
 }
 
 func (clock *fakeWaitRunClock) Wait(_ context.Context, interval time.Duration) error {

@@ -3,6 +3,7 @@ package comment
 import (
 	"context"
 	"fmt"
+	"time"
 
 	ghrest "github.com/google/go-github/v69/github"
 	"github.com/samber/lo"
@@ -111,6 +112,44 @@ type reviewNode struct {
 	} `graphql:"reactions(first: 100)"`
 }
 
+type watchIssueCommentNode struct {
+	DatabaseID int64
+	Author     struct {
+		Login githubv4.String
+	}
+	Body      githubv4.String
+	CreatedAt githubv4.DateTime
+}
+
+type watchReviewNode struct {
+	DatabaseID int64
+	Author     struct {
+		Login githubv4.String
+	}
+	Body      githubv4.String
+	State     githubv4.String
+	CreatedAt githubv4.DateTime
+	Comments  struct {
+		TotalCount githubv4.Int
+	}
+}
+
+type watchCommentsQuery struct {
+	Viewer struct {
+		Login githubv4.String
+	}
+	Repository struct {
+		PullRequest struct {
+			Comments struct {
+				Nodes []watchIssueCommentNode
+			} `graphql:"comments(first: 100, since: $since)"`
+			Reviews struct {
+				Nodes []watchReviewNode
+			} `graphql:"reviews(first: 100, orderBy: {field: CREATED_AT, direction: DESC})"`
+		} `graphql:"pullRequest(number: $number)"`
+	} `graphql:"repository(owner: $owner, name: $repo)"`
+}
+
 // reviewThreadCommentNode holds minimal comment data for thread-level hidden detection
 type reviewThreadCommentNode struct {
 	PullRequestReview *struct {
@@ -186,7 +225,7 @@ type reviewThreadsPageQuery struct {
 }
 
 // List fetches all issue comments and reviews for a PR
-func (s *Service) List(prNumber int) (*CommentsResult, error) {
+func (s *Service) List(ctx context.Context, prNumber int) (*CommentsResult, error) {
 	baseVars := map[string]interface{}{
 		"owner":  githubv4.String(s.owner),
 		"repo":   githubv4.String(s.repo),
@@ -194,7 +233,7 @@ func (s *Service) List(prNumber int) (*CommentsResult, error) {
 	}
 
 	var query commentsQuery
-	if err := s.gql.Query(context.Background(), &query, baseVars); err != nil {
+	if err := s.gql.Query(ctx, &query, baseVars); err != nil {
 		return nil, fmt.Errorf("gql.Query [pr=%d]: %w", prNumber, err)
 	}
 
@@ -212,7 +251,7 @@ func (s *Service) List(prNumber int) (*CommentsResult, error) {
 			"cursor": pi.Cursor(),
 		}
 		var page issueCommentsPageQuery
-		if err := s.gql.Query(context.Background(), &page, vars); err != nil {
+		if err := s.gql.Query(ctx, &page, vars); err != nil {
 			return nil, fmt.Errorf("gql.Query comments page [pr=%d]: %w", prNumber, err)
 		}
 		allCommentNodes = append(allCommentNodes, page.Repository.PullRequest.Comments.Nodes...)
@@ -228,7 +267,7 @@ func (s *Service) List(prNumber int) (*CommentsResult, error) {
 			"cursor": pi.Cursor(),
 		}
 		var page reviewsPageQuery
-		if err := s.gql.Query(context.Background(), &page, vars); err != nil {
+		if err := s.gql.Query(ctx, &page, vars); err != nil {
 			return nil, fmt.Errorf("gql.Query reviews page [pr=%d]: %w", prNumber, err)
 		}
 		allReviewNodes = append(allReviewNodes, page.Repository.PullRequest.Reviews.Nodes...)
@@ -244,7 +283,7 @@ func (s *Service) List(prNumber int) (*CommentsResult, error) {
 			"cursor": pi.Cursor(),
 		}
 		var page reviewThreadsPageQuery
-		if err := s.gql.Query(context.Background(), &page, vars); err != nil {
+		if err := s.gql.Query(ctx, &page, vars); err != nil {
 			return nil, fmt.Errorf("gql.Query review threads page [pr=%d]: %w", prNumber, err)
 		}
 		allThreadNodes = append(allThreadNodes, page.Repository.PullRequest.ReviewThreads.Nodes...)
@@ -293,6 +332,44 @@ func (s *Service) List(prNumber int) (*CommentsResult, error) {
 		reviews = append(reviews, r)
 	}
 
+	return &CommentsResult{
+		ViewerLogin:   string(query.Viewer.Login),
+		IssueComments: issueComments,
+		Reviews:       reviews,
+	}, nil
+}
+
+// ListForWatch fetches only recent comments and the latest page of reviews for a watch round.
+func (s *Service) ListForWatch(ctx context.Context, prNumber int, since time.Time) (*CommentsResult, error) {
+	variables := map[string]interface{}{
+		"owner":  githubv4.String(s.owner),
+		"repo":   githubv4.String(s.repo),
+		"number": githubv4.Int(prNumber), //nolint:gosec // PR numbers fit in int32
+		"since":  githubv4.DateTime{Time: since},
+	}
+	var query watchCommentsQuery
+	if err := s.gql.Query(ctx, &query, variables); err != nil {
+		return nil, fmt.Errorf("s.gql.Query [pr=%d since='%s']: %w", prNumber, since.UTC().Format(time.RFC3339), err)
+	}
+
+	issueComments := lo.Map(query.Repository.PullRequest.Comments.Nodes, func(node watchIssueCommentNode, _ int) IssueComment {
+		return IssueComment{
+			DatabaseID: node.DatabaseID,
+			Author:     string(node.Author.Login),
+			Body:       string(node.Body),
+			CreatedAt:  node.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
+		}
+	})
+	reviews := lo.Map(query.Repository.PullRequest.Reviews.Nodes, func(node watchReviewNode, _ int) Review {
+		return Review{
+			DatabaseID:   node.DatabaseID,
+			Author:       string(node.Author.Login),
+			Body:         string(node.Body),
+			State:        string(node.State),
+			CreatedAt:    node.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
+			CommentCount: int(node.Comments.TotalCount),
+		}
+	})
 	return &CommentsResult{
 		ViewerLogin:   string(query.Viewer.Login),
 		IssueComments: issueComments,

@@ -35,11 +35,14 @@ func (c *WorkflowClient) RunsForCommit(ctx context.Context, owner, repo, headSHA
 			if workflowRun == nil || workflowName != "" && workflowRun.GetName() != workflowName {
 				continue
 			}
+			createdAt := workflowRun.GetCreatedAt()
 			runs = append(runs, workflowmodel.Run{
 				Name:       workflowRun.GetName(),
 				Status:     workflowRun.GetStatus(),
 				Conclusion: workflowRun.GetConclusion(),
 				URL:        workflowRun.GetHTMLURL(),
+				RunNumber:  workflowRun.GetRunNumber(),
+				CreatedAt:  createdAt.Time,
 			})
 		}
 		if response.NextPage == 0 {

@@ -53,7 +53,7 @@ func (a *app) init() error {
 	if cfg.Provider != nil {
 		rest = ghclient.NewRESTClientWithProvider(cfg.Provider)
 	} else {
-		rest = ghrest.NewClient(nil).WithAuthToken(cfg.Token)
+		rest = ghclient.NewRESTClient(cfg.Token)
 	}
 
 	log.Debug().Str("owner", cfg.Owner).Str("repo", cfg.Repo).Msg("config loaded")

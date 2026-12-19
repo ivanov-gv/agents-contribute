@@ -3,13 +3,15 @@
 package integration
 
 import (
+	"context"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // TestListComments fetches all comments for PR #1 and compares the hidden-collapsed output.
 func (s *Suite) TestListComments() {
-	result, err := s.commentService.List(realPR)
+	result, err := s.commentService.List(context.Background(), realPR)
 	require.NoError(s.T(), err)
 
 	expected := readExpected(s.T(), "comments.md")
@@ -18,7 +20,7 @@ func (s *Suite) TestListComments() {
 
 // TestListComments_ShowHidden fetches all comments for PR #1 and compares the fully-expanded output.
 func (s *Suite) TestListComments_ShowHidden() {
-	result, err := s.commentService.List(realPR)
+	result, err := s.commentService.List(context.Background(), realPR)
 	require.NoError(s.T(), err)
 
 	expected := readExpected(s.T(), "comments-unhidden.md")
@@ -28,7 +30,7 @@ func (s *Suite) TestListComments_ShowHidden() {
 // Single-comment tests: CLI always calls Format(true) for single-item lookup.
 
 func (s *Suite) TestGetComment_4038597073() {
-	result, err := s.commentService.List(realPR)
+	result, err := s.commentService.List(context.Background(), realPR)
 	require.NoError(s.T(), err)
 
 	filtered := result.FilterByID(4038597073)
@@ -38,7 +40,7 @@ func (s *Suite) TestGetComment_4038597073() {
 }
 
 func (s *Suite) TestGetComment_4038597073_ShowHidden() {
-	result, err := s.commentService.List(realPR)
+	result, err := s.commentService.List(context.Background(), realPR)
 	require.NoError(s.T(), err)
 
 	filtered := result.FilterByID(4038597073)
@@ -48,7 +50,7 @@ func (s *Suite) TestGetComment_4038597073_ShowHidden() {
 }
 
 func (s *Suite) TestGetComment_4038819817() {
-	result, err := s.commentService.List(realPR)
+	result, err := s.commentService.List(context.Background(), realPR)
 	require.NoError(s.T(), err)
 
 	filtered := result.FilterByID(4038819817)
@@ -58,7 +60,7 @@ func (s *Suite) TestGetComment_4038819817() {
 }
 
 func (s *Suite) TestGetComment_4039142865() {
-	result, err := s.commentService.List(realPR)
+	result, err := s.commentService.List(context.Background(), realPR)
 	require.NoError(s.T(), err)
 
 	filtered := result.FilterByID(4039142865)
@@ -68,7 +70,7 @@ func (s *Suite) TestGetComment_4039142865() {
 }
 
 func (s *Suite) TestGetComment_4039221478() {
-	result, err := s.commentService.List(realPR)
+	result, err := s.commentService.List(context.Background(), realPR)
 	require.NoError(s.T(), err)
 
 	filtered := result.FilterByID(4039221478)
@@ -78,7 +80,7 @@ func (s *Suite) TestGetComment_4039221478() {
 }
 
 func (s *Suite) TestGetComment_4039593663() {
-	result, err := s.commentService.List(realPR)
+	result, err := s.commentService.List(context.Background(), realPR)
 	require.NoError(s.T(), err)
 
 	filtered := result.FilterByID(4039593663)
@@ -88,7 +90,7 @@ func (s *Suite) TestGetComment_4039593663() {
 }
 
 func (s *Suite) TestGetComment_4041153603() {
-	result, err := s.commentService.List(realPR)
+	result, err := s.commentService.List(context.Background(), realPR)
 	require.NoError(s.T(), err)
 
 	filtered := result.FilterByID(4041153603)
@@ -98,7 +100,7 @@ func (s *Suite) TestGetComment_4041153603() {
 }
 
 func (s *Suite) TestGetComment_4042410800() {
-	result, err := s.commentService.List(realPR)
+	result, err := s.commentService.List(context.Background(), realPR)
 	require.NoError(s.T(), err)
 
 	filtered := result.FilterByID(4042410800)
@@ -108,7 +110,7 @@ func (s *Suite) TestGetComment_4042410800() {
 }
 
 func (s *Suite) TestGetComment_4067633036() {
-	result, err := s.commentService.List(realPR)
+	result, err := s.commentService.List(context.Background(), realPR)
 	require.NoError(s.T(), err)
 
 	filtered := result.FilterByID(4067633036)
