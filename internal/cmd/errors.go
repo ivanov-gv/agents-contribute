@@ -6,4 +6,22 @@ var (
 	ErrInvalidPRNumber = errors.New("PR number must be a positive integer")
 	ErrHeadSHARequired = errors.New("--sha is required")
 	ErrInvalidHeadSHA  = errors.New("head SHA must contain 7 to 64 hexadecimal characters")
+	// ErrEmptyTag marks a push request with an empty tag name.
+	ErrEmptyTag = errors.New("push tag must not be empty")
+	// ErrBranchAndTag marks a push request that selects both a branch and a tag.
+	ErrBranchAndTag = errors.New("push cannot select both a branch and a tag")
+	// ErrMissingPushTarget marks a push request that does not select a target.
+	ErrMissingPushTarget = errors.New("push requires an explicit target")
+	// ErrDetachedHEAD marks a push without a target while HEAD is detached.
+	ErrDetachedHEAD = errors.New("push from detached HEAD requires an explicit branch or tag")
+	// ErrUnsupportedOriginScheme marks an origin URL with a scheme not supported by GitHub.
+	ErrUnsupportedOriginScheme = errors.New("origin URL uses an unsupported scheme")
+	// ErrMalformedOriginURL marks an origin URL that cannot be parsed.
+	ErrMalformedOriginURL = errors.New("origin URL is malformed")
+	// ErrNonGitHubHost marks an origin URL that does not use github.com.
+	ErrNonGitHubHost = errors.New("origin URL host is not github.com")
+	// ErrInvalidRepositoryPath marks an origin URL without exactly an owner and repository path.
+	ErrInvalidRepositoryPath = errors.New("origin URL has an invalid repository path")
+	// ErrInvalidGitConfigCount marks an invalid inherited GIT_CONFIG_COUNT value.
+	ErrInvalidGitConfigCount = errors.New("inherited Git config count is invalid")
 )
