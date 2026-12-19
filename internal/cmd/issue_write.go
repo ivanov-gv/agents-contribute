@@ -26,6 +26,7 @@ func (a *app) newIssueCreateCmd() *cobra.Command {
 		Short: "Create an issue",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Validate required fields and body sources.
 			if strings.TrimSpace(title) == "" {
 				return fmt.Errorf("%w [title=%q]", ErrIssueTitleRequired, title)
 			}
@@ -37,6 +38,7 @@ func (a *app) newIssueCreateCmd() *cobra.Command {
 			if !bodyChanged && !bodyFileChanged {
 				return fmt.Errorf("%w [body-set=%t body-file-set=%t]", ErrIssueBodyRequired, bodyChanged, bodyFileChanged)
 			}
+			// Read the body from the selected source.
 			if bodyFileChanged {
 				if bodyFile == "-" {
 					bodyData, readErr := io.ReadAll(cmd.InOrStdin())
@@ -55,6 +57,7 @@ func (a *app) newIssueCreateCmd() *cobra.Command {
 			if strings.TrimSpace(body) == "" {
 				return fmt.Errorf("%w [body=blank]", ErrIssueBodyBlank)
 			}
+			// Validate optional issue metadata.
 			if cmd.Flags().Changed("type") && strings.TrimSpace(typeName) == "" {
 				return fmt.Errorf("%w [type=%q]", ErrIssueTypeNameRequired, typeName)
 			}
@@ -71,6 +74,7 @@ func (a *app) newIssueCreateCmd() *cobra.Command {
 				}
 			}
 
+			// Create the issue and print its URL before applying optional metadata.
 			created, err := a.issueService.Create(issue.CreateOptions{
 				Title:     title,
 				Body:      body,

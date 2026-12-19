@@ -389,26 +389,6 @@ contribute submit-review --event APPROVE --pr 42
 
 Valid events: `APPROVE`, `REQUEST_CHANGES`, `COMMENT`
 
-### `contribute issue`
-
-Show issue details by number, or create an issue and set its type or parent.
-
-```bash
-contribute issue 42
-
-# create with issue metadata
-contribute issue create --title "Add feature" --body-file issue.md --type Feature \
-  --milestone "Sprint 7" --label enhancement --label "needs triage" --parent 12
-
-# set metadata on an existing issue
-contribute issue set-parent 43 12
-contribute issue set-type 43 Feature
-```
-
-Use exactly one of `--body` or `--body-file`; `--body-file -` reads from stdin. Milestones can be selected by open
-milestone number or exact title. Issue type names are matched case-insensitively. The create command prints the issue
-URL before setting its optional type and parent, so the URL remains available if either update fails.
-
 ### `contribute issues`
 
 List open issues in the repository.

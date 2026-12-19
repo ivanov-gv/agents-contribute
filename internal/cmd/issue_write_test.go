@@ -21,6 +21,7 @@ type issueServiceStub struct {
 	createCalls   int
 	setTypeErr    error
 	setParentErr  error
+	typeNumbers   []int
 	typeCalls     []string
 	parentCalls   [][2]int
 }
@@ -45,6 +46,7 @@ func (s *issueServiceStub) SetParent(childNumber, parentNumber int) error {
 }
 
 func (s *issueServiceStub) SetType(number int, typeName string) error {
+	s.typeNumbers = append(s.typeNumbers, number)
 	s.typeCalls = append(s.typeCalls, typeName)
 	return s.setTypeErr
 }
@@ -162,6 +164,7 @@ func TestIssueCreateCmd_RejectsBlankBody(t *testing.T) {
 
 			err := command.Execute()
 			require.Error(t, err)
+			require.ErrorIs(t, err, ErrIssueBodyBlank)
 			assert.Zero(t, issueService.createCalls)
 			assert.NotEmpty(t, strings.TrimSpace(errorOutput.String()))
 			assert.NotContains(t, strings.TrimSpace(errorOutput.String()), "\n")
@@ -181,6 +184,7 @@ func TestParseIssueNumber(t *testing.T) {
 		{name: "zero", value: "0", wantInvalidError: true},
 		{name: "negative", value: "-1", wantInvalidError: true},
 		{name: "leading zero", value: "042", wantInvalidError: true},
+		{name: "non-ASCII digits", value: "٤٢", wantParseError: true},
 		{name: "not a number", value: "issue", wantParseError: true},
 	}
 

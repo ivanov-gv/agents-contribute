@@ -169,8 +169,9 @@ func (c *IssueClient) SetIssueType(ctx context.Context, owner, repo string, numb
 	var issueTypeID githubv4.ID
 	availableTypes := make([]string, 0, len(issueTypes))
 	for _, issueType := range issueTypes {
-		availableTypes = append(availableTypes, string(issueType.Name))
-		if strings.EqualFold(string(issueType.Name), typeName) {
+		issueTypeName := string(issueType.Name)
+		availableTypes = append(availableTypes, issueTypeName)
+		if strings.EqualFold(issueTypeName, typeName) {
 			issueTypeID = issueType.ID
 		}
 	}
@@ -186,6 +187,7 @@ func (c *IssueClient) SetIssueType(ctx context.Context, owner, repo string, numb
 	return nil
 }
 
+// findMilestoneNumber resolves an open milestone by number first, then by exact title.
 func (c *IssueClient) findMilestoneNumber(ctx context.Context, owner, repo, milestone string) (int, error) {
 	milestones, err := c.listOpenMilestones(ctx, owner, repo)
 	if err != nil {

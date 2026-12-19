@@ -25,3 +25,75 @@ func TestIssueCmd_HasParentAndTypeSubcommands(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueSetParentCmd(t *testing.T) {
+	testCases := []struct {
+		name             string
+		arguments        []string
+		wantParent       [][2]int
+		wantError        error
+		wantCommandError bool
+	}{
+		{name: "success", arguments: []string{"43", "42"}, wantParent: [][2]int{{43, 42}}},
+		{name: "invalid child number", arguments: []string{"0", "42"}, wantError: ErrInvalidIssueNumber},
+		{name: "invalid parent number", arguments: []string{"43", "0"}, wantError: ErrInvalidIssueNumber},
+		{name: "missing argument", arguments: []string{"43"}, wantCommandError: true},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			issueService := &issueServiceStub{}
+			command := (&app{issueService: issueService}).newIssueCmd()
+			command.SetArgs(append([]string{"set-parent"}, testCase.arguments...))
+			command.SilenceErrors = true
+			command.SilenceUsage = true
+
+			err := command.Execute()
+			if testCase.wantError != nil {
+				require.ErrorIs(t, err, testCase.wantError)
+			} else if testCase.wantCommandError {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, testCase.wantParent, issueService.parentCalls)
+		})
+	}
+}
+
+func TestIssueSetTypeCmd(t *testing.T) {
+	testCases := []struct {
+		name             string
+		arguments        []string
+		wantTypeNumbers  []int
+		wantTypes        []string
+		wantError        error
+		wantCommandError bool
+	}{
+		{name: "success", arguments: []string{"43", "Feature"}, wantTypeNumbers: []int{43}, wantTypes: []string{"Feature"}},
+		{name: "invalid issue number", arguments: []string{"0", "Feature"}, wantError: ErrInvalidIssueNumber},
+		{name: "blank type name", arguments: []string{"43", " \t"}, wantError: ErrIssueTypeNameRequired},
+		{name: "missing argument", arguments: []string{"43"}, wantCommandError: true},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			issueService := &issueServiceStub{}
+			command := (&app{issueService: issueService}).newIssueCmd()
+			command.SetArgs(append([]string{"set-type"}, testCase.arguments...))
+			command.SilenceErrors = true
+			command.SilenceUsage = true
+
+			err := command.Execute()
+			if testCase.wantError != nil {
+				require.ErrorIs(t, err, testCase.wantError)
+			} else if testCase.wantCommandError {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, testCase.wantTypeNumbers, issueService.typeNumbers)
+			assert.Equal(t, testCase.wantTypes, issueService.typeCalls)
+		})
+	}
+}

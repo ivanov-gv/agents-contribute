@@ -3,10 +3,12 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 
+	"github.com/shurcooL/githubv4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -252,6 +254,27 @@ func (s *EdgeCaseSuite) TestSetIssueParent_SendsChildIDAndReplaceParent() {
 	require.NoError(s.T(), json.Unmarshal([]byte(requests[1].Body), &parentRequest))
 	assert.Equal(s.T(), int64(900), parentRequest.SubIssueID)
 	assert.True(s.T(), parentRequest.ReplaceParent)
+}
+
+func (s *EdgeCaseSuite) TestSetIssueParent_AlreadyHasParentDoesNotCallREST() {
+	s.server.OnGraphQL("parent: issue(number: $parentNumber)", map[string]interface{}{
+		"repository": map[string]interface{}{
+			"parent": map[string]interface{}{"databaseId": 700},
+			"child": map[string]interface{}{
+				"databaseId": 900,
+				"parent":     map[string]interface{}{"number": 77},
+			},
+		},
+	})
+
+	issueClient := ghclient.NewIssueClient(
+		githubv4.NewEnterpriseClient(s.server.GraphQLURL(), &http.Client{}),
+		newRESTClient(s.server.URL),
+	)
+	require.NoError(s.T(), issueClient.SetIssueParent(context.Background(), testOwner, testRepo, 42, 77))
+	requests := s.server.Requests()
+	require.Len(s.T(), requests, 1)
+	assert.Equal(s.T(), "/graphql", requests[0].Path)
 }
 
 func (s *EdgeCaseSuite) TestSetIssueParent_NotFoundGraphQLError() {
