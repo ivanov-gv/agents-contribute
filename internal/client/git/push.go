@@ -44,7 +44,7 @@ func withPushLock(commonDirectory string, push func() error, lockWaiting chan st
 	const pushLockFilePermissions = 0o600
 	lockPath := filepath.Clean(filepath.Join(commonDirectory, "contribute-push.lock"))
 	openFlags := os.O_CREATE | os.O_RDWR
-	lockFile, err := os.OpenFile(lockPath, openFlags, pushLockFilePermissions)
+	lockFile, err := os.OpenFile(lockPath, openFlags, pushLockFilePermissions) //nolint:gosec // the path is the git common dir plus a fixed file name
 	if err != nil {
 		return fmt.Errorf("os.OpenFile [name='%s', flag=%d, perm=%#o]: %w", lockPath, openFlags, pushLockFilePermissions, err)
 	}
