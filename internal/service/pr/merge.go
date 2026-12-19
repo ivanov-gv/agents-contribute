@@ -13,6 +13,7 @@ import (
 const (
 	maxCheckWaitPolls        = 60
 	defaultCheckPollInterval = time.Minute
+	shortSHALength           = 7
 )
 
 type mergeClient interface {
@@ -106,6 +107,8 @@ func (s *MergeService) Merge(ctx context.Context, number int, options MergeOptio
 				return result, fmt.Errorf("s.requiredCheckState [headSHA='%s' checkName='%s']: %w", pullRequest.HeadSHA, options.Check, err)
 			}
 			switch state {
+			case checkUnknown:
+				return result, fmt.Errorf("%w %s", ErrRequiredCheckUnknownState, options.Check)
 			case checkPassed:
 			case checkFailed:
 				return result, fmt.Errorf("required check %s %w", options.Check, ErrRequiredCheckDidNotPass)
@@ -253,10 +256,10 @@ func appSlug(author string) string {
 }
 
 func shortSHA(headSHA string) string {
-	if len(headSHA) <= 7 {
+	if len(headSHA) <= shortSHALength {
 		return headSHA
 	}
-	return headSHA[:7]
+	return headSHA[:shortSHALength]
 }
 
 func waitForCheck(ctx context.Context, checkName string, pollInterval time.Duration) error {
