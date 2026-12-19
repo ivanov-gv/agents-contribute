@@ -41,12 +41,12 @@ func WithPushLock(commonDirectory string, push func() error) error {
 }
 
 func withPushLock(commonDirectory string, push func() error, lockWaiting chan struct{}) (err error) {
-	lockPath := filepath.Join(commonDirectory, "contribute-push.lock")
+	const pushLockFilePermissions = 0o600
+	lockPath := filepath.Clean(filepath.Join(commonDirectory, "contribute-push.lock"))
 	openFlags := os.O_CREATE | os.O_RDWR
-	lockPermissions := os.FileMode(0o600)
-	lockFile, err := os.OpenFile(lockPath, openFlags, lockPermissions)
+	lockFile, err := os.OpenFile(lockPath, openFlags, pushLockFilePermissions) //nolint:gosec // the path is the git common dir plus a fixed file name
 	if err != nil {
-		return fmt.Errorf("os.OpenFile [name='%s', flag=%d, perm=%#o]: %w", lockPath, openFlags, lockPermissions, err)
+		return fmt.Errorf("os.OpenFile [name='%s', flag=%d, perm=%#o]: %w", lockPath, openFlags, pushLockFilePermissions, err)
 	}
 
 	unlock, err := lockPushFile(lockFile, lockWaiting)

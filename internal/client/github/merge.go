@@ -13,7 +13,10 @@ import (
 	prmodel "github.com/ivanov-gv/contribute/internal/model/pr"
 )
 
-const githubAPIVersionHeader = "X-GitHub-Api-Version"
+const (
+	githubAPIVersionHeader = "X-GitHub-Api-Version"
+	githubPerPage          = 100
+)
 
 // MergeClient makes GitHub API calls used to validate and merge pull requests.
 type MergeClient struct {
@@ -62,7 +65,7 @@ func (c *MergeClient) PullRequest(ctx context.Context, owner, repo string, numbe
 // Reviews returns all submitted reviews for a pull request.
 func (c *MergeClient) Reviews(ctx context.Context, owner, repo string, number int) ([]prmodel.Review, error) {
 	reviews := make([]prmodel.Review, 0)
-	options := &ghrest.ListOptions{PerPage: 100}
+	options := &ghrest.ListOptions{PerPage: githubPerPage}
 	for {
 		responseReviews, response, err := c.rest.PullRequests.ListReviews(ctx, owner, repo, number, options)
 		if err != nil {
@@ -93,7 +96,7 @@ func (c *MergeClient) Reviews(ctx context.Context, owner, repo string, number in
 // CheckRuns returns all check runs associated with a Git reference.
 func (c *MergeClient) CheckRuns(ctx context.Context, owner, repo, ref string) ([]prmodel.CheckRun, error) {
 	checkRuns := make([]prmodel.CheckRun, 0)
-	options := &ghrest.ListCheckRunsOptions{ListOptions: ghrest.ListOptions{PerPage: 100}}
+	options := &ghrest.ListCheckRunsOptions{ListOptions: ghrest.ListOptions{PerPage: githubPerPage}}
 	for {
 		checkRunResults, response, err := c.rest.Checks.ListCheckRunsForRef(ctx, owner, repo, ref, options)
 		if err != nil {
