@@ -225,7 +225,8 @@ func safeOriginURL(remoteURL string) string {
 }
 
 func buildPushArgs(pushURL, refspec string, forceWithLease bool) []string {
-	pushArgs := make([]string, 0, 4)
+	const maximumPushArgumentCount = 4
+	pushArgs := make([]string, 0, maximumPushArgumentCount)
 	pushArgs = append(pushArgs, "push")
 	if forceWithLease {
 		pushArgs = append(pushArgs, "--force-with-lease")
@@ -236,8 +237,9 @@ func buildPushArgs(pushURL, refspec string, forceWithLease bool) []string {
 // buildPushEnvironment appends the GitHub credential helper and disables terminal prompts.
 func buildPushEnvironment(environment []string, executablePath string) ([]string, error) {
 	const credentialHelperConfigCount = 2
+	const additionalPushEnvironmentVariableCount = 6
 	maxConfigCount := int(^uint(0)>>1) - credentialHelperConfigCount
-	pushEnvironment := make([]string, 0, len(environment)+6)
+	pushEnvironment := make([]string, 0, len(environment)+additionalPushEnvironmentVariableCount)
 	nextConfigIndex := 0
 	for _, variable := range environment {
 		key, value, _ := strings.Cut(variable, "=")
