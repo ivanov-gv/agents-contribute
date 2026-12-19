@@ -15,6 +15,7 @@ import (
 	"github.com/shurcooL/githubv4"
 	"github.com/stretchr/testify/suite"
 
+	ghclient "github.com/ivanov-gv/contribute/internal/client/github"
 	"github.com/ivanov-gv/contribute/internal/service/comment"
 	"github.com/ivanov-gv/contribute/internal/service/issue"
 	"github.com/ivanov-gv/contribute/internal/service/pr"
@@ -49,6 +50,7 @@ type EdgeCaseSuite struct {
 	suite.Suite
 	server          *testserver.Server
 	prService       *pr.Service
+	mergeService    *pr.MergeService
 	commentService  *comment.Service
 	reactionService *reaction.Service
 	reviewService   *review.Service
@@ -73,6 +75,7 @@ func (s *EdgeCaseSuite) SetupTest() {
 	gql := githubv4.NewEnterpriseClient(s.server.GraphQLURL(), &http.Client{})
 	rest := newRESTClient(s.server.URL)
 	s.prService = pr.NewService(gql, testOwner, testRepo)
+	s.mergeService = pr.NewMergeService(ghclient.NewMergeClient(gql, rest), testOwner, testRepo)
 	s.commentService = comment.NewService(gql, rest, testOwner, testRepo)
 	s.reactionService = reaction.NewService(rest, gql, testOwner, testRepo)
 	s.reviewService = review.NewService(gql, testOwner, testRepo)

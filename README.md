@@ -146,6 +146,21 @@ test description
 ---
 ```
 
+### `contribute merge`
+
+Squash-merge a pull request only after verifying its open state and exact head SHA, the GitHub App author, the repository owner's approval on that head, the required check, and an optional base-branch prefix. A later `CHANGES_REQUESTED` review blocks the merge. The default required check is `CI gate`; `--check ''` skips that check with a warning. A stacked PR is refused and must be merged with `gh stack merge` after these checks pass.
+
+```bash
+# merge only if PR 42 still has this head commit
+contribute merge 42 --sha abcdef1234567890abcdef1234567890abcdef12
+
+# wait up to 60 minutes for the required check
+contribute merge 42 --sha abcdef1234567890abcdef1234567890abcdef12 --wait
+
+# validate without merging; stacked PRs pass check-only with a note
+contribute merge 42 --sha abcdef1234567890abcdef1234567890abcdef12 --check-only
+```
+
 ### `contribute comments`
 
 List issue comments and reviews on a pull request. Shows reactions with "by you" tracking, hides minimized comments and fully-resolved reviews.

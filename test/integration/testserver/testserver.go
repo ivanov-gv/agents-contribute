@@ -17,6 +17,7 @@ type Request struct {
 	Method string
 	Path   string
 	Body   string
+	Header http.Header
 }
 
 // graphQLRule matches a GraphQL request by query substring and returns a canned response.
@@ -28,10 +29,12 @@ type graphQLRule struct {
 
 // restRule matches a REST request by method and path prefix, returning a canned response.
 type restRule struct {
-	method     string
-	path       string
-	statusCode int
-	response   json.RawMessage
+	method      string
+	path        string
+	statusCode  int
+	response    json.RawMessage
+	headerName  string
+	headerValue string
 }
 
 // Server is a mock GitHub API server that returns canned responses.
@@ -111,14 +114,25 @@ func (s *Server) OnGraphQLRaw(queryContains string, statusCode int, rawJSON stri
 // OnREST registers a canned REST response for the given method and path prefix.
 // Rules are checked in registration order; first match wins.
 func (s *Server) OnREST(method, path string, statusCode int, response interface{}) {
+	s.onREST(method, path, statusCode, response, "", "")
+}
+
+// OnRESTWithHeader registers a REST response that also matches a request header.
+func (s *Server) OnRESTWithHeader(method, path string, statusCode int, response interface{}, headerName, headerValue string) {
+	s.onREST(method, path, statusCode, response, headerName, headerValue)
+}
+
+func (s *Server) onREST(method, path string, statusCode int, response interface{}, headerName, headerValue string) {
 	data, _ := json.Marshal(response)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.restRules = append(s.restRules, restRule{
-		method:     method,
-		path:       path,
-		statusCode: statusCode,
-		response:   data,
+		method:      method,
+		path:        path,
+		statusCode:  statusCode,
+		response:    data,
+		headerName:  headerName,
+		headerValue: headerValue,
 	})
 }
 
@@ -148,7 +162,7 @@ func (s *Server) handler(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 
 	s.mu.Lock()
-	s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.Path, Body: string(body)})
+	s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.Path, Body: string(body), Header: r.Header.Clone()})
 	s.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -200,7 +214,8 @@ func (s *Server) handleREST(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 
 	for _, rule := range s.restRules {
-		if rule.method == r.Method && strings.HasPrefix(r.URL.Path, rule.path) {
+		if rule.method == r.Method && strings.HasPrefix(r.URL.Path, rule.path) &&
+			(rule.headerName == "" || r.Header.Get(rule.headerName) == rule.headerValue) {
 			w.WriteHeader(rule.statusCode)
 			_, _ = w.Write(rule.response)
 			return
