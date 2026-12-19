@@ -5,7 +5,7 @@ import "errors"
 var (
 	ErrInvalidPRNumber = errors.New("PR number must be a positive integer")
 	ErrHeadSHARequired = errors.New("--sha is required")
-	ErrInvalidHeadSHA  = errors.New("head SHA must contain 7 to 64 hexadecimal characters")
+	ErrInvalidHeadSHA  = errors.New("head SHA must contain 40 or 64 lowercase hexadecimal characters")
 	// ErrEmptyTag marks a push request with an empty tag name.
 	ErrEmptyTag = errors.New("push tag must not be empty")
 	// ErrBranchAndTag marks a push request that selects both a branch and a tag.

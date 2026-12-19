@@ -150,7 +150,9 @@ test description
 
 ### `contribute merge`
 
-Squash-merge a pull request only after verifying its open state and exact head SHA, the GitHub App author, the repository owner's approval on that head, the required check, and an optional base-branch prefix. A later `CHANGES_REQUESTED` review blocks the merge. The default required check is `CI gate`; `--check ''` skips that check with a warning. A stacked PR is refused and must be merged with `gh stack merge` after these checks pass.
+Squash-merge a pull request only after verifying its open state and exact head SHA, the GitHub App author, the repository owner's approval on that head, the required check, and an optional base-branch prefix. A later `CHANGES_REQUESTED` review blocks the merge. Every check run with the required name on the head must succeed; any concluded non-success fails, and any unfinished run keeps the check pending. The default required check is `CI gate`; only check runs are supported (legacy commit statuses are not). `--check ''` skips that check and, after the other validations pass, prints `warning: no required check`. A stacked PR is refused and must be merged with `gh stack merge` after these checks pass.
+
+`--sha` must be the exact 40- or 64-character lowercase hexadecimal head SHA. `--check-only` validates without merging. On success, the command prints the merge commit SHA; if GitHub confirms the merge without returning a SHA, it prints `merged (SHA unavailable)` and still exits successfully.
 
 ```bash
 # merge only if PR 42 still has this head commit

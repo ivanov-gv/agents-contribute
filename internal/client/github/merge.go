@@ -103,11 +103,19 @@ func (c *MergeClient) CheckRuns(ctx context.Context, owner, repo, ref string) ([
 			if checkRun == nil {
 				continue
 			}
+			appID := prmodel.AppID(0)
+			appSlug := ""
+			if app := checkRun.GetApp(); app != nil {
+				appID = prmodel.AppID(app.GetID())
+				appSlug = app.GetSlug()
+			}
 			checkRuns = append(checkRuns, prmodel.CheckRun{
 				Name:       checkRun.GetName(),
 				HeadSHA:    checkRun.GetHeadSHA(),
 				Status:     checkRun.GetStatus(),
 				Conclusion: checkRun.GetConclusion(),
+				AppID:      appID,
+				AppSlug:    appSlug,
 			})
 		}
 		if response.NextPage == 0 {
@@ -144,8 +152,8 @@ func (c *MergeClient) Merge(ctx context.Context, owner, repo string, number int,
 	if err != nil {
 		return "", fmt.Errorf("c.rest.PullRequests.Merge [owner='%s' repo='%s' number=%d sha='%s']: %w", owner, repo, number, headSHA, err)
 	}
-	if mergeSHA := response.GetSHA(); mergeSHA != "" {
-		return mergeSHA, nil
+	if !response.GetMerged() {
+		return "", fmt.Errorf("%w [owner='%s' repo='%s' number=%d]", ErrMergeNotConfirmed, owner, repo, number)
 	}
-	return "", fmt.Errorf("%w [owner='%s' repo='%s' number=%d]", ErrMergeCommitSHAUnavailable, owner, repo, number)
+	return response.GetSHA(), nil
 }
