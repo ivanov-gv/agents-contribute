@@ -198,6 +198,68 @@ func (s *EdgeCaseSuite) TestMerge_RefusesFailedCheck() {
 	s.noMergeRequest()
 }
 
+func (s *EdgeCaseSuite) TestMerge_RefusesSameNameFailureInEitherOrder() {
+	for _, test := range []struct {
+		name      string
+		checkRuns []interface{}
+	}{
+		{
+			name: "success before failure",
+			checkRuns: []interface{}{
+				mergeCheckRun("CI gate", "completed", "success", mergeTestHeadSHA),
+				mergeCheckRun("CI gate", "completed", "failure", mergeTestHeadSHA),
+			},
+		},
+		{
+			name: "failure before success",
+			checkRuns: []interface{}{
+				mergeCheckRun("CI gate", "completed", "failure", mergeTestHeadSHA),
+				mergeCheckRun("CI gate", "completed", "success", mergeTestHeadSHA),
+			},
+		},
+	} {
+		s.Run(test.name, func() {
+			s.server.Reset()
+			scenario := defaultMergeScenario()
+			scenario.checkRuns = test.checkRuns
+			s.registerMergeScenario(scenario)
+
+			_, err := s.mergeService.Merge(context.Background(), 42, defaultMergeOptions())
+
+			require.ErrorContains(s.T(), err, "required check CI gate did not pass")
+			s.noMergeRequest()
+		})
+	}
+}
+
+func (s *EdgeCaseSuite) TestMerge_RefusesWhenSameNameCheckIsInProgress() {
+	scenario := defaultMergeScenario()
+	scenario.checkRuns = []interface{}{
+		mergeCheckRun("CI gate", "completed", "success", mergeTestHeadSHA),
+		mergeCheckRun("CI gate", "in_progress", "", mergeTestHeadSHA),
+	}
+	s.registerMergeScenario(scenario)
+
+	_, err := s.mergeService.Merge(context.Background(), 42, defaultMergeOptions())
+
+	require.ErrorContains(s.T(), err, "required check CI gate is not complete")
+	s.noMergeRequest()
+}
+
+func (s *EdgeCaseSuite) TestMerge_ConsidersSameNameChecksFromDifferentApps() {
+	scenario := defaultMergeScenario()
+	scenario.checkRuns = []interface{}{
+		mergeCheckRunFromApp("CI gate", "completed", "success", mergeTestHeadSHA, 1, "first-app"),
+		mergeCheckRunFromApp("CI gate", "completed", "failure", mergeTestHeadSHA, 2, "second-app"),
+	}
+	s.registerMergeScenario(scenario)
+
+	_, err := s.mergeService.Merge(context.Background(), 42, defaultMergeOptions())
+
+	require.ErrorContains(s.T(), err, "required check CI gate did not pass")
+	s.noMergeRequest()
+}
+
 func (s *EdgeCaseSuite) TestMerge_NoRequiredCheckWarnsAndMerges() {
 	scenario := defaultMergeScenario()
 	scenario.checkRuns = nil
@@ -207,7 +269,7 @@ func (s *EdgeCaseSuite) TestMerge_NoRequiredCheckWarnsAndMerges() {
 
 	result, err := s.mergeService.Merge(context.Background(), 42, options)
 	require.NoError(s.T(), err)
-	s.Equal("warning: no required check; merging without CI", result.Warning)
+	s.Equal("warning: no required check", result.Warning)
 	s.Equal(mergeTestSHA, result.MergeSHA)
 	s.Empty(s.requests(http.MethodGet, mergeTestChecksPath))
 	s.Len(s.requests(http.MethodPut, mergeTestMergePath), 1)
@@ -318,6 +380,12 @@ func mergeCheckRun(name, status, conclusion, headSHA string) map[string]interfac
 		"conclusion": conclusion,
 		"head_sha":   headSHA,
 	}
+}
+
+func mergeCheckRunFromApp(name, status, conclusion, headSHA string, appID int64, appSlug string) map[string]interface{} {
+	checkRun := mergeCheckRun(name, status, conclusion, headSHA)
+	checkRun["app"] = map[string]interface{}{"id": appID, "slug": appSlug}
+	return checkRun
 }
 
 func (s *EdgeCaseSuite) requests(method, path string) []testserver.Request {

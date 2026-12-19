@@ -1,12 +1,12 @@
 package cmd
 
 import (
-	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -36,10 +36,15 @@ func newPushCmd() *cobra.Command {
 			}
 			tagWasSet := cmd.Flags().Changed("tag")
 			if tagWasSet && tag == "" {
-				return fmt.Errorf("push: --tag requires a non-empty tag")
+				return fmt.Errorf("%w [tag='%s']", ErrEmptyTag, tag)
 			}
-			if tagWasSet && len(args) > 0 {
-				return fmt.Errorf("push: specify a branch or --tag, not both")
+			if deleteRemoteRef && len(args) == 0 && !tagWasSet {
+				return fmt.Errorf(
+					"%w [delete=%t, tag='%s']: --delete requires an explicit branch or --tag",
+					ErrMissingPushTarget,
+					deleteRemoteRef,
+					tag,
+				)
 			}
 
 			branch := ""
@@ -48,10 +53,10 @@ func newPushCmd() *cobra.Command {
 			} else if !tagWasSet {
 				currentBranch, err := git.CurrentBranch()
 				if err != nil {
-					return fmt.Errorf("git.CurrentBranch: %w", err)
+					return fmt.Errorf("git.CurrentBranch []: %w", err)
 				}
 				if currentBranch == "HEAD" {
-					return fmt.Errorf("push: detached HEAD requires an explicit branch or tag")
+					return fmt.Errorf("%w [branch='%s']", ErrDetachedHEAD, currentBranch)
 				}
 				branch = currentBranch
 			}
@@ -61,18 +66,18 @@ func newPushCmd() *cobra.Command {
 				return fmt.Errorf("buildPushRefspec [branch='%s' tag='%s' delete=%t]: %w", branch, tag, deleteRemoteRef, err)
 			}
 
-			originURL, err := gitOutput("remote", "get-url", "--push", "origin")
+			originURL, err := git.Output("remote", "get-url", "--push", "origin")
 			if err != nil {
-				return fmt.Errorf("gitOutput [args='remote get-url --push origin']: %w", err)
+				return fmt.Errorf("git.Output [args='remote get-url --push origin']: %w", err)
 			}
 			pushURL, err := githubHTTPSURL(originURL)
 			if err != nil {
-				return fmt.Errorf("githubHTTPSURL [remote='origin']: %w", err)
+				return fmt.Errorf("githubHTTPSURL [remoteURL='%s']: %w", safeOriginURL(originURL), err)
 			}
 
-			commonDir, err := gitOutput("rev-parse", "--git-common-dir")
+			commonDir, err := git.Output("rev-parse", "--git-common-dir")
 			if err != nil {
-				return fmt.Errorf("gitOutput [args='rev-parse --git-common-dir']: %w", err)
+				return fmt.Errorf("git.Output [args='rev-parse --git-common-dir']: %w", err)
 			}
 			commonDir, err = filepath.Abs(commonDir)
 			if err != nil {
@@ -81,15 +86,25 @@ func newPushCmd() *cobra.Command {
 
 			executablePath, err := os.Executable()
 			if err != nil {
-				return fmt.Errorf("os.Executable: %w", err)
+				return fmt.Errorf("os.Executable []: %w", err)
 			}
 
 			pushArgs := buildPushArgs(pushURL, refspec, forceWithLease)
-			pushEnvironment := buildPushEnvironment(os.Environ(), executablePath)
-			if err := runWithPushLock(commonDir, func() error {
-				return runGitPush(pushArgs, pushEnvironment)
-			}); err != nil {
-				return fmt.Errorf("runWithPushLock [commonDir='%s']: %w", commonDir, err)
+			environment := os.Environ()
+			pushEnvironment, err := buildPushEnvironment(environment, executablePath)
+			if err != nil {
+				return fmt.Errorf(
+					"buildPushEnvironment [environmentVariableCount=%d, executablePath='%s']: %w",
+					len(environment),
+					executablePath,
+					err,
+				)
+			}
+			push := func() error {
+				return git.Push(pushArgs, pushEnvironment)
+			}
+			if err := git.WithPushLock(commonDir, push); err != nil {
+				return fmt.Errorf("git.WithPushLock [commonDir='%s']: %w", commonDir, err)
 			}
 			return nil
 		},
@@ -101,10 +116,11 @@ func newPushCmd() *cobra.Command {
 	return cmd
 }
 
+// buildPushRefspec maps a selected branch or tag to Git's source:destination syntax.
 func buildPushRefspec(branch, tag string, deleteRemoteRef bool) (string, error) {
 	if tag != "" {
 		if branch != "" {
-			return "", fmt.Errorf("push: branch and tag cannot both be selected")
+			return "", fmt.Errorf("%w [branch='%s', tag='%s']", ErrBranchAndTag, branch, tag)
 		}
 		tagRef := "refs/tags/" + tag
 		if deleteRemoteRef {
@@ -113,7 +129,7 @@ func buildPushRefspec(branch, tag string, deleteRemoteRef bool) (string, error) 
 		return tagRef + ":" + tagRef, nil
 	}
 	if branch == "" {
-		return "", fmt.Errorf("push: branch or tag is required")
+		return "", fmt.Errorf("%w [branch='%s', tag='%s']", ErrMissingPushTarget, branch, tag)
 	}
 
 	branchRef := "refs/heads/" + branch
@@ -123,54 +139,94 @@ func buildPushRefspec(branch, tag string, deleteRemoteRef bool) (string, error) 
 	return "HEAD:" + branchRef, nil
 }
 
+// githubHTTPSURL accepts https://, http://, ssh://, git:// and user@github.com:owner/repo.git remotes, then returns HTTPS.
 func githubHTTPSURL(remoteURL string) (string, error) {
 	var host string
 	var repositoryPath string
-	if scheme, address, hasScheme := strings.Cut(remoteURL, "://"); hasScheme {
-		switch strings.ToLower(scheme) {
+	if _, _, hasScheme := strings.Cut(remoteURL, "://"); hasScheme {
+		parsedURL, err := url.Parse(remoteURL)
+		if err != nil {
+			safeURL := safeOriginURL(remoteURL)
+			var parseError *url.Error
+			if errors.As(err, &parseError) {
+				err = parseError.Err
+			}
+			return "", fmt.Errorf("%w [origin='%s']: url.Parse [reference='%s']: %w", ErrMalformedOriginURL, safeURL, safeURL, err)
+		}
+		switch strings.ToLower(parsedURL.Scheme) {
 		case "https", "http", "ssh", "git":
 		default:
-			return "", fmt.Errorf("unsupported origin URL scheme")
+			return "", fmt.Errorf("%w [scheme='%s']", ErrUnsupportedOriginScheme, parsedURL.Scheme)
 		}
-		authority, path, hasPath := strings.Cut(address, "/")
-		if !hasPath {
-			return "", fmt.Errorf("origin URL has no repository path")
+		if parsedURL.Opaque != "" {
+			return "", fmt.Errorf("%w [origin='%s', reason='opaque URL']", ErrMalformedOriginURL, safeOriginURL(remoteURL))
 		}
-		if userInfoSeparator := strings.LastIndex(authority, "@"); userInfoSeparator >= 0 {
-			authority = authority[userInfoSeparator+1:]
+		if parsedURL.Host == "" || parsedURL.Hostname() == "" {
+			return "", fmt.Errorf("%w [origin='%s', reason='missing host']", ErrMalformedOriginURL, safeOriginURL(remoteURL))
 		}
-		host = authority
-		repositoryPath = path
+		if parsedURL.RawQuery != "" || parsedURL.ForceQuery || parsedURL.Fragment != "" {
+			return "", fmt.Errorf("%w [origin='%s', reason='query or fragment']", ErrInvalidRepositoryPath, safeOriginURL(remoteURL))
+		}
+		host = parsedURL.Hostname()
+		repositoryPath = parsedURL.Path
 	} else {
 		colon := strings.Index(remoteURL, ":")
 		if colon < 0 {
-			return "", fmt.Errorf("unsupported origin URL format")
+			return "", fmt.Errorf("%w [origin='%s']", ErrMalformedOriginURL, safeOriginURL(remoteURL))
 		}
-		userInfoSeparator := strings.LastIndex(remoteURL[:colon], "@")
-		if userInfoSeparator < 0 {
-			return "", fmt.Errorf("unsupported origin URL format")
+		authority := remoteURL[:colon]
+		userInfoSeparator := strings.LastIndex(authority, "@")
+		if userInfoSeparator < 0 || userInfoSeparator == len(authority)-1 {
+			return "", fmt.Errorf("%w [origin='%s']", ErrMalformedOriginURL, safeOriginURL(remoteURL))
 		}
-		host = remoteURL[userInfoSeparator+1 : colon]
+		host = authority[userInfoSeparator+1:]
 		repositoryPath = remoteURL[colon+1:]
 	}
 
 	if !strings.EqualFold(host, "github.com") {
-		return "", fmt.Errorf("origin URL must point to github.com")
+		return "", fmt.Errorf("%w [host='%s']", ErrNonGitHubHost, host)
 	}
 	if strings.ContainsAny(repositoryPath, "?#") {
-		return "", fmt.Errorf("origin URL contains an invalid repository path")
+		return "", fmt.Errorf("%w [origin='%s']", ErrInvalidRepositoryPath, safeOriginURL(remoteURL))
 	}
 
 	repositoryPath = strings.Trim(repositoryPath, "/")
 	pathParts := strings.Split(repositoryPath, "/")
 	if len(pathParts) != 2 || pathParts[0] == "" || pathParts[1] == "" {
-		return "", fmt.Errorf("origin URL must contain an owner and repository")
+		return "", fmt.Errorf("%w [origin='%s', reason='expected owner/repository']", ErrInvalidRepositoryPath, safeOriginURL(remoteURL))
 	}
 	return "https://github.com/" + repositoryPath, nil
 }
 
+// safeOriginURL removes URL credentials and query data before an origin appears in an error.
+func safeOriginURL(remoteURL string) string {
+	if scheme, address, hasScheme := strings.Cut(remoteURL, "://"); hasScheme {
+		authority, path, hasPath := strings.Cut(address, "/")
+		if userInfoSeparator := strings.LastIndex(authority, "@"); userInfoSeparator >= 0 {
+			authority = authority[userInfoSeparator+1:]
+		}
+		safeURL := authority
+		if hasPath {
+			safeURL += "/" + path
+		}
+		safeURL = scheme + "://" + safeURL
+		if queryIndex := strings.IndexAny(safeURL, "?#"); queryIndex >= 0 {
+			safeURL = safeURL[:queryIndex]
+		}
+		return safeURL
+	}
+	colon := strings.Index(remoteURL, ":")
+	if colon >= 0 {
+		if userInfoSeparator := strings.LastIndex(remoteURL[:colon], "@"); userInfoSeparator >= 0 {
+			return remoteURL[userInfoSeparator+1:]
+		}
+	}
+	return remoteURL
+}
+
 func buildPushArgs(pushURL, refspec string, forceWithLease bool) []string {
-	pushArgs := make([]string, 0, 4)
+	const maximumPushArgumentCount = 4
+	pushArgs := make([]string, 0, maximumPushArgumentCount)
 	pushArgs = append(pushArgs, "push")
 	if forceWithLease {
 		pushArgs = append(pushArgs, "--force-with-lease")
@@ -178,78 +234,46 @@ func buildPushArgs(pushURL, refspec string, forceWithLease bool) []string {
 	return append(pushArgs, pushURL, refspec)
 }
 
-func buildPushEnvironment(environment []string, executablePath string) []string {
-	pushEnvironment := make([]string, 0, len(environment)+5)
+// buildPushEnvironment appends the GitHub credential helper and disables terminal prompts.
+func buildPushEnvironment(environment []string, executablePath string) ([]string, error) {
+	const credentialHelperConfigCount = 2
+	const additionalPushEnvironmentVariableCount = 6
+	maxConfigCount := int(^uint(0)>>1) - credentialHelperConfigCount
+	pushEnvironment := make([]string, 0, len(environment)+additionalPushEnvironmentVariableCount)
+	nextConfigIndex := 0
 	for _, variable := range environment {
-		key, _, _ := strings.Cut(variable, "=")
-		if key == "GIT_CONFIG_COUNT" || key == "GIT_CONFIG_PARAMETERS" ||
-			strings.HasPrefix(key, "GIT_CONFIG_KEY_") || strings.HasPrefix(key, "GIT_CONFIG_VALUE_") {
+		key, value, _ := strings.Cut(variable, "=")
+		if key == "GIT_CONFIG_COUNT" {
+			count, err := strconv.Atoi(value)
+			if err != nil {
+				return nil, fmt.Errorf("strconv.Atoi [value='%s']: %w", value, err)
+			}
+			if count < 0 || count > maxConfigCount {
+				return nil, fmt.Errorf("%w [value='%s']", ErrInvalidGitConfigCount, value)
+			}
+			if count > nextConfigIndex {
+				nextConfigIndex = count
+			}
+			continue
+		}
+		if key == "GIT_TERMINAL_PROMPT" {
 			continue
 		}
 		pushEnvironment = append(pushEnvironment, variable)
 	}
-
+	secondHelperConfigIndex := nextConfigIndex + 1
 	helperKey := "credential.https://github.com.helper"
-	return append(pushEnvironment,
-		"GIT_CONFIG_COUNT=2",
-		"GIT_CONFIG_KEY_0="+helperKey,
-		"GIT_CONFIG_VALUE_0=",
-		"GIT_CONFIG_KEY_1="+helperKey,
-		"GIT_CONFIG_VALUE_1=!"+shellQuote(executablePath)+" git-credentials",
+	pushEnvironment = append(pushEnvironment,
+		"GIT_CONFIG_COUNT="+strconv.Itoa(secondHelperConfigIndex+1),
+		"GIT_CONFIG_KEY_"+strconv.Itoa(nextConfigIndex)+"="+helperKey,
+		"GIT_CONFIG_VALUE_"+strconv.Itoa(nextConfigIndex)+"=",
+		"GIT_CONFIG_KEY_"+strconv.Itoa(secondHelperConfigIndex)+"="+helperKey,
+		"GIT_CONFIG_VALUE_"+strconv.Itoa(secondHelperConfigIndex)+"=!"+shellQuote(executablePath)+" git-credentials",
+		"GIT_TERMINAL_PROMPT=0",
 	)
+	return pushEnvironment, nil
 }
 
 func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
-}
-
-func gitOutput(args ...string) (string, error) {
-	command := exec.CommandContext(context.Background(), "git", args...)
-	output, err := command.Output()
-	if err != nil {
-		return "", fmt.Errorf("exec.Cmd.Output [command='git %s']: %w", strings.Join(args, " "), err)
-	}
-	return strings.TrimSpace(string(output)), nil
-}
-
-func runGitPush(args, environment []string) error {
-	command := exec.CommandContext(context.Background(), "git", args...)
-	command.Env = environment
-	command.Stdout = os.Stdout
-	command.Stderr = os.Stderr
-	if err := command.Run(); err != nil {
-		return fmt.Errorf("exec.Cmd.Run [command='git %s']: %w", strings.Join(args, " "), err)
-	}
-	return nil
-}
-
-func runWithPushLock(commonDir string, run func() error) (err error) {
-	lockPath := filepath.Join(commonDir, "contribute-push.lock")
-	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return fmt.Errorf("os.OpenFile [name='%s']: %w", lockPath, err)
-	}
-
-	unlock, err := lockPushFile(lockFile)
-	if err != nil {
-		lockErr := fmt.Errorf("lockPushFile [path='%s']: %w", lockPath, err)
-		if closeErr := lockFile.Close(); closeErr != nil {
-			return errors.Join(lockErr, fmt.Errorf("os.File.Close after lock failure [name='%s']: %w", lockPath, closeErr))
-		}
-		return lockErr
-	}
-
-	defer func() {
-		if unlockErr := unlock(); unlockErr != nil {
-			err = errors.Join(err, fmt.Errorf("unlockPushFile [path='%s']: %w", lockPath, unlockErr))
-		}
-		if closeErr := lockFile.Close(); closeErr != nil {
-			err = errors.Join(err, fmt.Errorf("os.File.Close after push [name='%s']: %w", lockPath, closeErr))
-		}
-	}()
-
-	if err := run(); err != nil {
-		return fmt.Errorf("run [lockPath='%s']: %w", lockPath, err)
-	}
-	return nil
 }

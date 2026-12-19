@@ -109,8 +109,26 @@ An agent can periodically check for new comments across PRs and:
 ### `contribute push`
 
 Push the current branch to `origin` over HTTPS using the GitHub App token. Use `contribute push <branch>` to choose a
-remote branch, `--tag <tag>` to push a tag, `--delete` to delete the selected remote ref, or `--force-with-lease` for a
-guarded force push. The command keeps the configured remote unchanged and runs Git hooks.
+remote branch, `--tag <tag>` to push a tag, `--delete <branch>` (or `--delete --tag <tag>`) to delete a selected remote
+ref, or `--force-with-lease` for a guarded force push. `--delete` requires an explicit target; deleting the checked-out
+branch implicitly is not allowed. Git's success output names the pushed ref. To confirm a branch is present on the
+remote, run `git ls-remote origin <branch>`. The command keeps the configured remote unchanged and runs Git hooks.
+
+### `contribute issue`
+
+Show an issue with `contribute issue <number>`. Create one with a non-blank body from `--body`, `--body-file <path>`, or
+`--body-file -` (stdin); optional flags set its type, milestone, labels, or parent. Milestones resolve by open milestone
+number first, then by exact title. Issue types are matched case-insensitively against the repository's available types.
+Issue numbers used for type and parent operations must fit GraphQL's signed 32-bit integer range.
+If setting a type or parent fails after creation, the issue URL is still written to stdout and the failure is reported on
+stderr with a non-zero exit status.
+
+```bash
+contribute issue 42
+contribute issue create --title "Add feature" --body-file description.md --type Feature --milestone "Sprint 2"
+contribute issue set-type 42 Bug
+contribute issue set-parent 43 42
+```
 
 ### `contribute pr`
 
@@ -148,7 +166,9 @@ test description
 
 ### `contribute merge`
 
-Squash-merge a pull request only after verifying its open state and exact head SHA, the GitHub App author, the repository owner's approval on that head, the required check, and an optional base-branch prefix. A later `CHANGES_REQUESTED` review blocks the merge. The default required check is `CI gate`; `--check ''` skips that check with a warning. A stacked PR is refused and must be merged with `gh stack merge` after these checks pass.
+Squash-merge a pull request only after verifying its open state and exact head SHA, the GitHub App author, the repository owner's approval on that head, the required check, and an optional base-branch prefix. A later `CHANGES_REQUESTED` review blocks the merge. Every check run with the required name on the head must succeed; any concluded non-success fails, any unfinished run keeps the check pending, and an unknown check state blocks the merge. The default required check is `CI gate`; only check runs are supported (legacy commit statuses are not). `--check ''` skips that check and, after the other validations pass, prints `warning: no required check`. A stacked PR is refused and must be merged with `gh stack merge` after these checks pass.
+
+`--sha` must be the exact 40- or 64-character lowercase hexadecimal head SHA. `--check-only` validates without merging. On success, the command prints the merge commit SHA; if GitHub confirms the merge without returning a SHA, it prints `merged (SHA unavailable)` and still exits successfully.
 
 ```bash
 # merge only if PR 42 still has this head commit
@@ -373,26 +393,6 @@ contribute submit-review --event APPROVE --pr 42
 ```
 
 Valid events: `APPROVE`, `REQUEST_CHANGES`, `COMMENT`
-
-### `contribute issue`
-
-Show issue details by number, or create an issue and set its type or parent.
-
-```bash
-contribute issue 42
-
-# create with issue metadata
-contribute issue create --title "Add feature" --body-file issue.md --type Feature \
-  --milestone "Sprint 7" --label enhancement --label "needs triage" --parent 12
-
-# set metadata on an existing issue
-contribute issue set-parent 43 12
-contribute issue set-type 43 Feature
-```
-
-Use exactly one of `--body` or `--body-file`; `--body-file -` reads from stdin. Milestones can be selected by open
-milestone number or exact title. Issue type names are matched case-insensitively. The create command prints the issue
-URL before setting its optional type and parent, so the URL remains available if either update fails.
 
 ### `contribute issues`
 

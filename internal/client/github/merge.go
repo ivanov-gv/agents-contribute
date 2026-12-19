@@ -13,7 +13,10 @@ import (
 	prmodel "github.com/ivanov-gv/contribute/internal/model/pr"
 )
 
-const githubAPIVersionHeader = "X-GitHub-Api-Version"
+const (
+	githubAPIVersionHeader = "X-GitHub-Api-Version"
+	githubPerPage          = 100
+)
 
 // MergeClient makes GitHub API calls used to validate and merge pull requests.
 type MergeClient struct {
@@ -62,7 +65,7 @@ func (c *MergeClient) PullRequest(ctx context.Context, owner, repo string, numbe
 // Reviews returns all submitted reviews for a pull request.
 func (c *MergeClient) Reviews(ctx context.Context, owner, repo string, number int) ([]prmodel.Review, error) {
 	reviews := make([]prmodel.Review, 0)
-	options := &ghrest.ListOptions{PerPage: 100}
+	options := &ghrest.ListOptions{PerPage: githubPerPage}
 	for {
 		responseReviews, response, err := c.rest.PullRequests.ListReviews(ctx, owner, repo, number, options)
 		if err != nil {
@@ -93,7 +96,7 @@ func (c *MergeClient) Reviews(ctx context.Context, owner, repo string, number in
 // CheckRuns returns all check runs associated with a Git reference.
 func (c *MergeClient) CheckRuns(ctx context.Context, owner, repo, ref string) ([]prmodel.CheckRun, error) {
 	checkRuns := make([]prmodel.CheckRun, 0)
-	options := &ghrest.ListCheckRunsOptions{ListOptions: ghrest.ListOptions{PerPage: 100}}
+	options := &ghrest.ListCheckRunsOptions{ListOptions: ghrest.ListOptions{PerPage: githubPerPage}}
 	for {
 		checkRunResults, response, err := c.rest.Checks.ListCheckRunsForRef(ctx, owner, repo, ref, options)
 		if err != nil {
@@ -103,11 +106,19 @@ func (c *MergeClient) CheckRuns(ctx context.Context, owner, repo, ref string) ([
 			if checkRun == nil {
 				continue
 			}
+			appID := prmodel.AppID(0)
+			appSlug := ""
+			if app := checkRun.GetApp(); app != nil {
+				appID = prmodel.AppID(app.GetID())
+				appSlug = app.GetSlug()
+			}
 			checkRuns = append(checkRuns, prmodel.CheckRun{
 				Name:       checkRun.GetName(),
 				HeadSHA:    checkRun.GetHeadSHA(),
 				Status:     checkRun.GetStatus(),
 				Conclusion: checkRun.GetConclusion(),
+				AppID:      appID,
+				AppSlug:    appSlug,
 			})
 		}
 		if response.NextPage == 0 {
@@ -144,8 +155,8 @@ func (c *MergeClient) Merge(ctx context.Context, owner, repo string, number int,
 	if err != nil {
 		return "", fmt.Errorf("c.rest.PullRequests.Merge [owner='%s' repo='%s' number=%d sha='%s']: %w", owner, repo, number, headSHA, err)
 	}
-	if mergeSHA := response.GetSHA(); mergeSHA != "" {
-		return mergeSHA, nil
+	if !response.GetMerged() {
+		return "", fmt.Errorf("%w [owner='%s' repo='%s' number=%d]", ErrMergeNotConfirmed, owner, repo, number)
 	}
-	return "", fmt.Errorf("%w [owner='%s' repo='%s' number=%d]", ErrMergeCommitSHAUnavailable, owner, repo, number)
+	return response.GetSHA(), nil
 }

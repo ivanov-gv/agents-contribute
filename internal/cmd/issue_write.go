@@ -12,6 +12,8 @@ import (
 	"github.com/ivanov-gv/contribute/internal/service/issue"
 )
 
+const issueWriteArgCount = 2
+
 func (a *app) newIssueCreateCmd() *cobra.Command {
 	var title string
 	var body string
@@ -26,6 +28,7 @@ func (a *app) newIssueCreateCmd() *cobra.Command {
 		Short: "Create an issue",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Validate required fields and body sources.
 			if strings.TrimSpace(title) == "" {
 				return fmt.Errorf("%w [title=%q]", ErrIssueTitleRequired, title)
 			}
@@ -37,6 +40,7 @@ func (a *app) newIssueCreateCmd() *cobra.Command {
 			if !bodyChanged && !bodyFileChanged {
 				return fmt.Errorf("%w [body-set=%t body-file-set=%t]", ErrIssueBodyRequired, bodyChanged, bodyFileChanged)
 			}
+			// Read the body from the selected source.
 			if bodyFileChanged {
 				if bodyFile == "-" {
 					bodyData, readErr := io.ReadAll(cmd.InOrStdin())
@@ -45,13 +49,17 @@ func (a *app) newIssueCreateCmd() *cobra.Command {
 					}
 					body = string(bodyData)
 				} else {
-					bodyData, readErr := os.ReadFile(bodyFile)
+					bodyData, readErr := os.ReadFile(bodyFile) //nolint:gosec // the user explicitly selects this body-file path
 					if readErr != nil {
 						return fmt.Errorf("os.ReadFile [path=%q]: %w", bodyFile, readErr)
 					}
 					body = string(bodyData)
 				}
 			}
+			if strings.TrimSpace(body) == "" {
+				return fmt.Errorf("%w [body=blank]", ErrIssueBodyBlank)
+			}
+			// Validate optional issue metadata.
 			if cmd.Flags().Changed("type") && strings.TrimSpace(typeName) == "" {
 				return fmt.Errorf("%w [type=%q]", ErrIssueTypeNameRequired, typeName)
 			}
@@ -68,6 +76,7 @@ func (a *app) newIssueCreateCmd() *cobra.Command {
 				}
 			}
 
+			// Create the issue and print its URL before applying optional metadata.
 			created, err := a.issueService.Create(issue.CreateOptions{
 				Title:     title,
 				Body:      body,
@@ -108,7 +117,7 @@ func (a *app) newIssueSetParentCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "set-parent <child> <parent>",
 		Short: "Set an issue's parent",
-		Args:  cobra.ExactArgs(2),
+		Args:  cobra.ExactArgs(issueWriteArgCount),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			childNumber, err := parseIssueNumber(args[0])
 			if err != nil {
@@ -130,7 +139,7 @@ func (a *app) newIssueSetTypeCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "set-type <number> <type name>",
 		Short: "Set an issue type",
-		Args:  cobra.ExactArgs(2),
+		Args:  cobra.ExactArgs(issueWriteArgCount),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			number, err := parseIssueNumber(args[0])
 			if err != nil {

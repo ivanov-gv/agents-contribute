@@ -9,11 +9,11 @@ import (
 
 // CurrentBranch returns the name of the currently checked-out branch.
 func CurrentBranch() (string, error) {
-	out, err := exec.CommandContext(context.Background(), "git", "rev-parse", "--abbrev-ref", "HEAD").Output()
+	branch, err := Output("rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {
-		return "", fmt.Errorf("git rev-parse --abbrev-ref HEAD: %w", err)
+		return "", fmt.Errorf("Output [arguments='rev-parse --abbrev-ref HEAD']: %w", err)
 	}
-	return strings.TrimSpace(string(out)), nil
+	return branch, nil
 }
 
 // SetupGitIdentity sets the global git user.name and user.email.

@@ -3,11 +3,12 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
-	"testing"
 
+	"github.com/shurcooL/githubv4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -191,6 +192,7 @@ func (s *EdgeCaseSuite) TestCreateIssue_UnknownMilestoneListsOpenMilestones() {
 
 func (s *EdgeCaseSuite) TestCreateIssue_MilestoneByNumber() {
 	s.server.OnREST(http.MethodGet, "/repos/testowner/testrepo/milestones", http.StatusOK, []map[string]interface{}{
+		{"id": 800, "number": 8, "title": "7"},
 		{"id": 700, "number": 7, "title": "Sprint 7"},
 	})
 	s.server.OnREST(http.MethodPost, "/repos/testowner/testrepo/issues", http.StatusCreated, map[string]interface{}{
@@ -207,6 +209,26 @@ func (s *EdgeCaseSuite) TestCreateIssue_MilestoneByNumber() {
 	}
 	require.NoError(s.T(), json.Unmarshal([]byte(requests[1].Body), &createRequest))
 	assert.Equal(s.T(), 7, createRequest.Milestone)
+}
+
+func (s *EdgeCaseSuite) TestCreateIssue_NumericMilestoneFallsBackToExactTitle() {
+	s.server.OnREST(http.MethodGet, "/repos/testowner/testrepo/milestones", http.StatusOK, []map[string]interface{}{
+		{"id": 800, "number": 8, "title": "7"},
+	})
+	s.server.OnREST(http.MethodPost, "/repos/testowner/testrepo/issues", http.StatusCreated, map[string]interface{}{
+		"number":   42,
+		"html_url": "https://github.com/testowner/testrepo/issues/42",
+	})
+
+	_, err := s.issueService.Create(issue.CreateOptions{Title: "Add feature", Body: "Issue body", Milestone: "7"})
+	require.NoError(s.T(), err)
+	requests := s.server.Requests()
+	require.Len(s.T(), requests, 2)
+	var createRequest struct {
+		Milestone int `json:"milestone"`
+	}
+	require.NoError(s.T(), json.Unmarshal([]byte(requests[1].Body), &createRequest))
+	assert.Equal(s.T(), 8, createRequest.Milestone)
 }
 
 func (s *EdgeCaseSuite) TestSetIssueParent_SendsChildIDAndReplaceParent() {
@@ -234,58 +256,73 @@ func (s *EdgeCaseSuite) TestSetIssueParent_SendsChildIDAndReplaceParent() {
 	assert.True(s.T(), parentRequest.ReplaceParent)
 }
 
-func (s *EdgeCaseSuite) TestSetIssueType_CaseInsensitiveOrganizationAndRepositoryLookup() {
-	testCases := []struct {
-		name            string
-		organization    map[string]interface{}
-		repositoryTypes []interface{}
-		wantIssueTypeID string
-	}{
-		{
-			name: "organization types",
-			organization: map[string]interface{}{
-				"id":         "ORG_NODE",
-				"issueTypes": map[string]interface{}{"nodes": []interface{}{map[string]interface{}{"id": "ORG_BUG", "name": "Bug"}}},
+func (s *EdgeCaseSuite) TestSetIssueParent_AlreadyHasParentDoesNotCallREST() {
+	s.server.OnGraphQL("parent: issue(number: $parentNumber)", map[string]interface{}{
+		"repository": map[string]interface{}{
+			"parent": map[string]interface{}{"databaseId": 700},
+			"child": map[string]interface{}{
+				"databaseId": 900,
+				"parent":     map[string]interface{}{"number": 77},
 			},
-			wantIssueTypeID: "ORG_BUG",
 		},
-		{
-			name:            "repository types",
-			repositoryTypes: []interface{}{map[string]interface{}{"id": "REPO_BUG", "name": "Bug"}},
-			wantIssueTypeID: "REPO_BUG",
+	})
+
+	issueClient := ghclient.NewIssueClient(
+		githubv4.NewEnterpriseClient(s.server.GraphQLURL(), &http.Client{}),
+		newRESTClient(s.server.URL),
+	)
+	require.NoError(s.T(), issueClient.SetIssueParent(context.Background(), testOwner, testRepo, 42, 77))
+	requests := s.server.Requests()
+	require.Len(s.T(), requests, 1)
+	assert.Equal(s.T(), "/graphql", requests[0].Path)
+}
+
+func (s *EdgeCaseSuite) TestSetIssueParent_NotFoundGraphQLError() {
+	s.server.OnGraphQLRaw("parent: issue(number: $parentNumber)", http.StatusOK,
+		`{"errors":[{"type":"NOT_FOUND","path":["repository","child"],"message":"Could not resolve to an Issue with the number of 999."}]}`)
+
+	err := s.issueService.SetParent(999, 77)
+	require.ErrorIs(s.T(), err, ghclient.ErrIssueNotFound)
+}
+
+func (s *EdgeCaseSuite) TestSetIssueType_CaseInsensitiveRepositoryLookup() {
+	s.server.OnGraphQL("issueTypes(first: 100)", map[string]interface{}{
+		"repository": map[string]interface{}{
+			"issue":      map[string]interface{}{"id": "ISSUE_NODE"},
+			"issueTypes": map[string]interface{}{"nodes": []interface{}{map[string]interface{}{"id": "REPO_BUG", "name": "Bug"}}},
 		},
-	}
+	})
+	s.server.OnGraphQL("updateIssueIssueType", map[string]interface{}{
+		"updateIssueIssueType": map[string]interface{}{"issue": map[string]interface{}{"number": 42}},
+	})
 
-	for _, testCase := range testCases {
-		s.T().Run(testCase.name, func(t *testing.T) {
-			s.server.Reset()
-			s.server.OnGraphQL("issueTypes(first: 100)", map[string]interface{}{
-				"organization": testCase.organization,
-				"repository": map[string]interface{}{
-					"issue":      map[string]interface{}{"id": "ISSUE_NODE"},
-					"issueTypes": map[string]interface{}{"nodes": testCase.repositoryTypes},
-				},
-			})
-			s.server.OnGraphQL("updateIssueIssueType", map[string]interface{}{
-				"updateIssueIssueType": map[string]interface{}{"issue": map[string]interface{}{"number": 42}},
-			})
-
-			require.NoError(t, s.issueService.SetType(42, "bUg"))
-			requests := s.server.Requests()
-			require.Len(t, requests, 2)
-			var mutationRequest struct {
-				Variables struct {
-					Input struct {
-						IssueID     string `json:"issueId"`
-						IssueTypeID string `json:"issueTypeId"`
-					} `json:"input"`
-				} `json:"variables"`
-			}
-			require.NoError(t, json.Unmarshal([]byte(requests[1].Body), &mutationRequest))
-			assert.Equal(t, "ISSUE_NODE", mutationRequest.Variables.Input.IssueID)
-			assert.Equal(t, testCase.wantIssueTypeID, mutationRequest.Variables.Input.IssueTypeID)
-		})
+	require.NoError(s.T(), s.issueService.SetType(42, "bUg"))
+	requests := s.server.Requests()
+	require.Len(s.T(), requests, 2)
+	var queryRequest struct {
+		Query string `json:"query"`
 	}
+	require.NoError(s.T(), json.Unmarshal([]byte(requests[0].Body), &queryRequest))
+	assert.NotContains(s.T(), queryRequest.Query, "organization(")
+	var mutationRequest struct {
+		Variables struct {
+			Input struct {
+				IssueID     string `json:"issueId"`
+				IssueTypeID string `json:"issueTypeId"`
+			} `json:"input"`
+		} `json:"variables"`
+	}
+	require.NoError(s.T(), json.Unmarshal([]byte(requests[1].Body), &mutationRequest))
+	assert.Equal(s.T(), "ISSUE_NODE", mutationRequest.Variables.Input.IssueID)
+	assert.Equal(s.T(), "REPO_BUG", mutationRequest.Variables.Input.IssueTypeID)
+}
+
+func (s *EdgeCaseSuite) TestSetIssueType_NotFoundGraphQLError() {
+	s.server.OnGraphQLRaw("issueTypes(first: 100)", http.StatusOK,
+		`{"errors":[{"type":"NOT_FOUND","path":["repository","issue"],"message":"Could not resolve to an Issue with the number of 999."}]}`)
+
+	err := s.issueService.SetType(999, "Bug")
+	require.ErrorIs(s.T(), err, ghclient.ErrIssueNotFound)
 }
 
 func (s *EdgeCaseSuite) TestSetIssueType_UnknownTypeListsAvailableTypes() {

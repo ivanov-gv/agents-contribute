@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -29,7 +30,7 @@ func (f *mergeRunnerFake) Merge(_ context.Context, number int, options pr.MergeO
 func TestMergeCmd_PassesFlagsAndPrintsResult(t *testing.T) {
 	fake := &mergeRunnerFake{result: pr.MergeResult{
 		MergeSHA: "merge-commit-sha",
-		Warning:  "warning: no required check; merging without CI",
+		Warning:  "warning: no required check",
 	}}
 	cmd := (&app{mergeService: fake}).newMergeCmd()
 	var stdout bytes.Buffer
@@ -50,7 +51,17 @@ func TestMergeCmd_PassesFlagsAndPrintsResult(t *testing.T) {
 		Wait:       true,
 	}, fake.options)
 	assert.Equal(t, "merge-commit-sha\n", stdout.String())
-	assert.Equal(t, "warning: no required check; merging without CI\n", stderr.String())
+	assert.Equal(t, "warning: no required check\n", stderr.String())
+}
+
+func TestMergeCmd_PrintsUnavailableSHAAfterMerge(t *testing.T) {
+	cmd := (&app{mergeService: &mergeRunnerFake{}}).newMergeCmd()
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetArgs([]string{"42", "--sha", mergeCommandTestSHA})
+
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, "merged (SHA unavailable)\n", stdout.String())
 }
 
 func TestMergeCmd_DefaultFlagsAndCheckOnlyNote(t *testing.T) {
@@ -108,10 +119,29 @@ func TestMergeCmd_RequiresValidSHA(t *testing.T) {
 		assert.ErrorIs(t, err, ErrHeadSHARequired)
 	})
 
-	t.Run("hex length", func(t *testing.T) {
-		cmd := (&app{}).newMergeCmd()
-		cmd.SetArgs([]string{"42", "--sha", "not-a-sha"})
-		err := cmd.Execute()
-		assert.ErrorIs(t, err, ErrInvalidHeadSHA)
-	})
+	for _, test := range []struct {
+		name  string
+		sha   string
+		valid bool
+	}{
+		{name: "40 lowercase hex", sha: strings.Repeat("a", 40), valid: true},
+		{name: "64 lowercase hex", sha: strings.Repeat("a", 64), valid: true},
+		{name: "39 characters", sha: strings.Repeat("a", 39)},
+		{name: "41 characters", sha: strings.Repeat("a", 41)},
+		{name: "63 characters", sha: strings.Repeat("a", 63)},
+		{name: "65 characters", sha: strings.Repeat("a", 65)},
+		{name: "uppercase hex", sha: strings.Repeat("A", 40)},
+		{name: "non-hex", sha: strings.Repeat("g", 40)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cmd := (&app{mergeService: &mergeRunnerFake{}}).newMergeCmd()
+			cmd.SetArgs([]string{"42", "--sha", test.sha})
+			err := cmd.Execute()
+			if test.valid {
+				require.NoError(t, err)
+				return
+			}
+			assert.ErrorIs(t, err, ErrInvalidHeadSHA)
+		})
+	}
 }

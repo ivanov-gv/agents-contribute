@@ -40,7 +40,7 @@ type app struct {
 func (a *app) init() error {
 	cfg, err := config.Load()
 	if err != nil {
-		return fmt.Errorf("config.Load: %w", err)
+		return fmt.Errorf("config.Load []: %w", err)
 	}
 
 	var gql *githubv4.Client
@@ -78,6 +78,14 @@ func Execute() {
 	// human-readable console output
 	log.Logger = log.Output(zerolog.ConsoleWriter{Out: os.Stderr})
 
+	rootCmd := newRootCmd()
+	if err := rootCmd.Execute(); err != nil {
+		os.Exit(commandExitCode(err))
+	}
+}
+
+// newRootCmd builds the command tree without executing it.
+func newRootCmd() *cobra.Command {
 	_app := &app{}
 
 	rootCmd := &cobra.Command{
@@ -129,9 +137,7 @@ func Execute() {
 		newPushCmd(),
 	)
 
-	if err := rootCmd.Execute(); err != nil {
-		os.Exit(commandExitCode(err))
-	}
+	return rootCmd
 }
 
 func commandExitCode(err error) int {

@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	maxCheckWaitPolls = 60
-	checkPollInterval = time.Minute
+	maxCheckWaitPolls        = 60
+	defaultCheckPollInterval = time.Minute
+	shortSHALength           = 7
 )
 
 type mergeClient interface {
@@ -44,14 +45,20 @@ type MergeResult struct {
 
 // MergeService validates pull request policy and performs guarded squash merges.
 type MergeService struct {
-	client mergeClient
-	owner  string
-	repo   string
+	client       mergeClient
+	owner        string
+	repo         string
+	pollInterval time.Duration
 }
 
 // NewMergeService creates a service for guarded pull request merges.
 func NewMergeService(client mergeClient, owner, repo string) *MergeService {
-	return &MergeService{client: client, owner: owner, repo: repo}
+	return &MergeService{
+		client:       client,
+		owner:        owner,
+		repo:         repo,
+		pollInterval: defaultCheckPollInterval,
+	}
 }
 
 // Merge validates each required condition in order, then either checks only or squash-merges.
@@ -66,10 +73,6 @@ func (s *MergeService) Merge(ctx context.Context, number int, options MergeOptio
 	if options.Owner == "" {
 		return result, fmt.Errorf("%w", ErrOwnerLoginEmpty)
 	}
-	if options.Check == "" {
-		result.Warning = "warning: no required check; merging without CI"
-	}
-
 	var pollCount int
 	for {
 		// Re-fetch the PR on every poll so a changed head or review cannot use stale approval.
@@ -77,14 +80,16 @@ func (s *MergeService) Merge(ctx context.Context, number int, options MergeOptio
 		if err != nil {
 			return result, fmt.Errorf("s.client.PullRequest [owner='%s' repo='%s' number=%d]: %w", s.owner, s.repo, number, err)
 		}
-		if pullRequest.State != "open" {
-			return result, fmt.Errorf("%w", ErrPullRequestNotOpen)
+		if pullRequest.State != prmodel.PullRequestStateOpen {
+			return result, fmt.Errorf("%w [state='%s']", ErrPullRequestNotOpen, pullRequest.State)
 		}
 		if pullRequest.HeadSHA == "" {
 			return result, fmt.Errorf("%w", ErrPullRequestHeadUnavailable)
 		}
 		if pullRequest.HeadSHA != options.HeadSHA {
-			return result, fmt.Errorf("%w", ErrHeadMoved)
+			actualHeadSHA := shortSHA(pullRequest.HeadSHA)
+			expectedHeadSHA := shortSHA(options.HeadSHA)
+			return result, fmt.Errorf("%w [actualSHA='%s' expectedSHA='%s']", ErrHeadMoved, actualHeadSHA, expectedHeadSHA)
 		}
 
 		// Verify the app author and the owner's latest approval on this head.
@@ -102,6 +107,8 @@ func (s *MergeService) Merge(ctx context.Context, number int, options MergeOptio
 				return result, fmt.Errorf("s.requiredCheckState [headSHA='%s' checkName='%s']: %w", pullRequest.HeadSHA, options.Check, err)
 			}
 			switch state {
+			case checkUnknown:
+				return result, fmt.Errorf("%w %s", ErrRequiredCheckUnknownState, options.Check)
 			case checkPassed:
 			case checkFailed:
 				return result, fmt.Errorf("required check %s %w", options.Check, ErrRequiredCheckDidNotPass)
@@ -112,8 +119,8 @@ func (s *MergeService) Merge(ctx context.Context, number int, options MergeOptio
 				if pollCount >= maxCheckWaitPolls {
 					return result, fmt.Errorf("%w %s", ErrRequiredCheckTimedOut, options.Check)
 				}
-				if err := waitForCheck(ctx, options.Check); err != nil {
-					return result, fmt.Errorf("waitForCheck [checkName='%s']: %w", options.Check, err)
+				if err := waitForCheck(ctx, options.Check, s.pollInterval); err != nil {
+					return result, fmt.Errorf("waitForCheck [checkName='%s' pollInterval='%s']: %w", options.Check, s.pollInterval, err)
 				}
 				pollCount++
 				continue
@@ -127,18 +134,21 @@ func (s *MergeService) Merge(ctx context.Context, number int, options MergeOptio
 			return result, fmt.Errorf("%w", ErrBaseBranchUnavailable)
 		}
 		if options.BasePrefix != "" && !strings.HasPrefix(pullRequest.BaseBranch, options.BasePrefix) {
-			return result, fmt.Errorf("%w", ErrBasePrefixMismatch)
+			return result, fmt.Errorf("%w [branch='%s' prefix='%s']", ErrBasePrefixMismatch, pullRequest.BaseBranch, options.BasePrefix)
 		}
 
 		stacked, err := s.client.HasStack(ctx, s.owner, s.repo, number)
 		if err != nil {
 			return result, fmt.Errorf("s.client.HasStack [owner='%s' repo='%s' number=%d]: %w", s.owner, s.repo, number, err)
 		}
+		if stacked && !options.CheckOnly {
+			return result, fmt.Errorf("%w [number=%d]", ErrStackedPullRequest, number)
+		}
 		if stacked {
-			if !options.CheckOnly {
-				return result, fmt.Errorf("%w", ErrStackedPullRequest)
-			}
 			result.Note = "note: stacked PR; check-only passed without merging"
+		}
+		if options.Check == "" {
+			result.Warning = "warning: no required check"
 		}
 		if options.CheckOnly {
 			return result, nil
@@ -161,7 +171,7 @@ func (s *MergeService) validateAuthor(ctx context.Context, actualAuthor, expecte
 		var err error
 		expectedAuthor, err = s.client.ViewerLogin(ctx)
 		if err != nil {
-			return fmt.Errorf("s.client.ViewerLogin: %w", err)
+			return fmt.Errorf("s.client.ViewerLogin []: %w", err)
 		}
 		if expectedAuthor == "" {
 			return fmt.Errorf("%w", ErrAppAuthorUnavailable)
@@ -171,8 +181,9 @@ func (s *MergeService) validateAuthor(ctx context.Context, actualAuthor, expecte
 	if expectedAppSlug == "" {
 		return fmt.Errorf("%w", ErrAppAuthorEmpty)
 	}
-	if actualAuthor != "app/"+expectedAppSlug && actualAuthor != expectedAppSlug+"[bot]" {
-		return fmt.Errorf("%w", ErrPullRequestAuthorMismatch)
+	expectedBotLogin := expectedAppSlug + "[bot]"
+	if !strings.EqualFold(actualAuthor, "app/"+expectedAppSlug) && !strings.EqualFold(actualAuthor, expectedBotLogin) {
+		return fmt.Errorf("%w [actualAuthor='%s' expectedAuthor='%s']", ErrPullRequestAuthorMismatch, actualAuthor, expectedBotLogin)
 	}
 	return nil
 }
@@ -185,20 +196,22 @@ func (s *MergeService) validateApproval(ctx context.Context, number int, headSHA
 
 	var lastOwnerReview prmodel.Review
 	hasOwnerReview := false
+	changesRequestedAfterApproval := false
 	for _, review := range reviews {
-		if review.Author == owner && review.State != "COMMENTED" &&
-			(!hasOwnerReview || !review.SubmittedAt.Before(lastOwnerReview.SubmittedAt)) {
+		if strings.EqualFold(review.Author, owner) && review.State != prmodel.ReviewStateCommented {
 			lastOwnerReview = review
 			hasOwnerReview = true
+			changesRequestedAfterApproval = false
+		}
+		if review.State == prmodel.ReviewStateChangesRequested && hasOwnerReview {
+			changesRequestedAfterApproval = true
 		}
 	}
-	if !hasOwnerReview || lastOwnerReview.State != "APPROVED" || lastOwnerReview.CommitSHA != headSHA {
+	if !hasOwnerReview || lastOwnerReview.State != prmodel.ReviewStateApproved || lastOwnerReview.CommitSHA != headSHA {
 		return fmt.Errorf("%w", ErrOwnerHasNotApproved)
 	}
-	for _, review := range reviews {
-		if review.State == "CHANGES_REQUESTED" && review.SubmittedAt.After(lastOwnerReview.SubmittedAt) {
-			return fmt.Errorf("%w", ErrChangesRequestedAfterApproval)
-		}
+	if changesRequestedAfterApproval {
+		return fmt.Errorf("%w", ErrChangesRequestedAfterApproval)
 	}
 	return nil
 }
@@ -217,35 +230,44 @@ func (s *MergeService) requiredCheckState(ctx context.Context, headSHA, checkNam
 	if err != nil {
 		return checkUnknown, fmt.Errorf("s.client.CheckRuns [owner='%s' repo='%s' ref='%s']: %w", s.owner, s.repo, headSHA, err)
 	}
+	hasMatchingCheckRun := false
+	hasPendingCheckRun := false
 	for _, checkRun := range checkRuns {
 		if checkRun.Name != checkName || checkRun.HeadSHA != headSHA {
 			continue
 		}
-		switch strings.ToLower(checkRun.Status) {
-		case "completed":
-			if strings.EqualFold(checkRun.Conclusion, "success") {
-				return checkPassed, nil
+		hasMatchingCheckRun = true
+		if strings.EqualFold(checkRun.Status, prmodel.CheckRunStatusCompleted) {
+			if !strings.EqualFold(checkRun.Conclusion, prmodel.CheckRunConclusionSuccess) {
+				return checkFailed, nil
 			}
-			return checkFailed, nil
-		case "queued", "pending", "in_progress", "waiting", "requested":
-			return checkPending, nil
-		default:
-			return checkUnknown, nil
+			continue
 		}
+		hasPendingCheckRun = true
 	}
-	return checkPending, nil
+	if !hasMatchingCheckRun || hasPendingCheckRun {
+		return checkPending, nil
+	}
+	return checkPassed, nil
 }
 
 func appSlug(author string) string {
 	return strings.TrimSuffix(strings.TrimPrefix(author, "app/"), "[bot]")
 }
 
-func waitForCheck(ctx context.Context, checkName string) error {
-	timer := time.NewTimer(checkPollInterval)
+func shortSHA(headSHA string) string {
+	if len(headSHA) <= shortSHALength {
+		return headSHA
+	}
+	return headSHA[:shortSHALength]
+}
+
+func waitForCheck(ctx context.Context, checkName string, pollInterval time.Duration) error {
+	timer := time.NewTimer(pollInterval)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return fmt.Errorf("waiting for required check %s: %w", checkName, ctx.Err())
+		return fmt.Errorf("ctx.Err []: %w", ctx.Err())
 	case <-timer.C:
 		return nil
 	}
