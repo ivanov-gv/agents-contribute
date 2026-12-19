@@ -12,6 +12,8 @@ import (
 	"github.com/ivanov-gv/contribute/internal/service/issue"
 )
 
+const issueWriteArgCount = 2
+
 func (a *app) newIssueCreateCmd() *cobra.Command {
 	var title string
 	var body string
@@ -47,7 +49,7 @@ func (a *app) newIssueCreateCmd() *cobra.Command {
 					}
 					body = string(bodyData)
 				} else {
-					bodyData, readErr := os.ReadFile(bodyFile)
+					bodyData, readErr := os.ReadFile(bodyFile) //nolint:gosec // the user explicitly selects this body-file path
 					if readErr != nil {
 						return fmt.Errorf("os.ReadFile [path=%q]: %w", bodyFile, readErr)
 					}
@@ -115,7 +117,7 @@ func (a *app) newIssueSetParentCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "set-parent <child> <parent>",
 		Short: "Set an issue's parent",
-		Args:  cobra.ExactArgs(2),
+		Args:  cobra.ExactArgs(issueWriteArgCount),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			childNumber, err := parseIssueNumber(args[0])
 			if err != nil {
@@ -137,7 +139,7 @@ func (a *app) newIssueSetTypeCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "set-type <number> <type name>",
 		Short: "Set an issue type",
-		Args:  cobra.ExactArgs(2),
+		Args:  cobra.ExactArgs(issueWriteArgCount),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			number, err := parseIssueNumber(args[0])
 			if err != nil {

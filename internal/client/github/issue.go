@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -72,8 +73,23 @@ type issueParentQuery struct {
 	} `graphql:"repository(owner: $owner, name: $repo)"`
 }
 
+func issueNumberToGraphQLInt(number int) (githubv4.Int, error) {
+	if number < math.MinInt32 || number > math.MaxInt32 {
+		return 0, fmt.Errorf("%w [value=%d]", ErrIssueNumberOutOfRange, number)
+	}
+	return githubv4.Int(number), nil
+}
+
 // SetIssueParent assigns a parent issue, replacing a different existing parent.
 func (c *IssueClient) SetIssueParent(ctx context.Context, owner, repo string, childNumber, parentNumber int) error {
+	childGraphQLNumber, err := issueNumberToGraphQLInt(childNumber)
+	if err != nil {
+		return fmt.Errorf("issueNumberToGraphQLInt [number=%d]: %w", childNumber, err)
+	}
+	parentGraphQLNumber, err := issueNumberToGraphQLInt(parentNumber)
+	if err != nil {
+		return fmt.Errorf("issueNumberToGraphQLInt [number=%d]: %w", parentNumber, err)
+	}
 	if childNumber == parentNumber {
 		return fmt.Errorf("%w [issue-number=%d]", ErrIssueCannotParentItself, childNumber)
 	}
@@ -81,8 +97,8 @@ func (c *IssueClient) SetIssueParent(ctx context.Context, owner, repo string, ch
 	variables := map[string]interface{}{
 		"owner":        githubv4.String(owner),
 		"repo":         githubv4.String(repo),
-		"childNumber":  githubv4.Int(childNumber),
-		"parentNumber": githubv4.Int(parentNumber),
+		"childNumber":  childGraphQLNumber,
+		"parentNumber": parentGraphQLNumber,
 	}
 	var query issueParentQuery
 	if err := c.graphql.Query(ctx, &query, variables); err != nil {
@@ -152,10 +168,14 @@ type updateIssueIssueTypeMutation struct {
 
 // SetIssueType assigns an issue type by name, ignoring case.
 func (c *IssueClient) SetIssueType(ctx context.Context, owner, repo string, number int, typeName string) error {
+	graphqlNumber, err := issueNumberToGraphQLInt(number)
+	if err != nil {
+		return fmt.Errorf("issueNumberToGraphQLInt [number=%d]: %w", number, err)
+	}
 	variables := map[string]interface{}{
 		"owner":  githubv4.String(owner),
 		"repo":   githubv4.String(repo),
-		"number": githubv4.Int(number),
+		"number": graphqlNumber,
 	}
 	var query issueTypesQuery
 	if err := c.graphql.Query(ctx, &query, variables); err != nil {

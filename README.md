@@ -119,6 +119,7 @@ remote, run `git ls-remote origin <branch>`. The command keeps the configured re
 Show an issue with `contribute issue <number>`. Create one with a non-blank body from `--body`, `--body-file <path>`, or
 `--body-file -` (stdin); optional flags set its type, milestone, labels, or parent. Milestones resolve by open milestone
 number first, then by exact title. Issue types are matched case-insensitively against the repository's available types.
+Issue numbers used for type and parent operations must fit GraphQL's signed 32-bit integer range.
 If setting a type or parent fails after creation, the issue URL is still written to stdout and the failure is reported on
 stderr with a non-zero exit status.
 
