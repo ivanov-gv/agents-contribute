@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -196,13 +197,15 @@ func setupFakeGit(t *testing.T, branch string) (string, string) {
 	binDirectory := t.TempDir()
 	testBinary, err := os.Executable()
 	require.NoError(t, err)
-	binary, err := os.ReadFile(testBinary)
+	binary, err := os.ReadFile(testBinary) //nolint:gosec // testBinary comes from os.Executable, not user input
 	require.NoError(t, err)
 	gitName := "git"
 	if runtime.GOOS == "windows" {
 		gitName += ".exe"
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(binDirectory, gitName), binary, 0o700))
+	gitPath := filepath.Join(binDirectory, gitName)
+	require.NoError(t, os.WriteFile(gitPath, binary, 0o600)) //nolint:gosec // gitPath is inside this test's TempDir
+	require.NoError(t, os.Chmod(gitPath, 0o700))             //nolint:gosec // fake Git binary must be owner-executable for subprocess tests
 	t.Setenv("PATH", binDirectory+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("CONTRIBUTE_TEST_FAKE_GIT", "1")
 	t.Setenv("CONTRIBUTE_TEST_GIT_BRANCH", branch)
@@ -252,7 +255,7 @@ func runFakeGit() int {
 
 func TestCommandExitCode(t *testing.T) {
 	t.Run("preserves process exit code", func(t *testing.T) {
-		command := exec.Command(os.Args[0], "-test.run=^TestCommandExitCodeHelper$")
+		command := exec.CommandContext(context.Background(), os.Args[0], "-test.run=^TestCommandExitCodeHelper$") //nolint:gosec // runs this test binary to verify process exit handling
 		command.Env = append(os.Environ(), "TEST_COMMAND_EXIT_CODE_HELPER=1")
 		err := command.Run()
 
