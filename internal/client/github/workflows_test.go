@@ -33,11 +33,13 @@ func TestWorkflowClientRunsForCommit(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			requestCount.Add(1)
 			if request.URL.Query().Get("page") == "2" {
-				writer.Write([]byte(`{"total_count":2,"workflow_runs":[{"name":"Docs","run_number":7,"status":"completed","conclusion":"success","html_url":"https://example.test/docs","created_at":"2026-01-02T00:00:00Z"}]}`))
+				_, err := writer.Write([]byte(`{"total_count":2,"workflow_runs":[{"name":"Docs","run_number":7,"status":"completed","conclusion":"success","html_url":"https://example.test/docs","created_at":"2026-01-02T00:00:00Z"}]}`))
+				assert.NoError(t, err)
 				return
 			}
 			writer.Header().Set("Link", "<"+serverURLForPageTwo(request)+">; rel=\"next\"")
-			writer.Write([]byte(`{"total_count":2,"workflow_runs":[{"name":"CI","run_number":3,"status":"completed","conclusion":"success","html_url":"https://example.test/ci","created_at":"2026-01-01T00:00:00Z"}]}`))
+			_, err := writer.Write([]byte(`{"total_count":2,"workflow_runs":[{"name":"CI","run_number":3,"status":"completed","conclusion":"success","html_url":"https://example.test/ci","created_at":"2026-01-01T00:00:00Z"}]}`))
+			assert.NoError(t, err)
 		}))
 		defer server.Close()
 

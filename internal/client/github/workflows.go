@@ -9,6 +9,8 @@ import (
 	workflowmodel "github.com/ivanov-gv/contribute/internal/model/workflow"
 )
 
+const workflowRunsPerPage = 100
+
 // WorkflowClient lists GitHub Actions workflow runs.
 type WorkflowClient struct {
 	rest *ghrest.Client
@@ -24,7 +26,7 @@ func (c *WorkflowClient) RunsForCommit(ctx context.Context, owner, repo, headSHA
 	runs := make([]workflowmodel.Run, 0)
 	options := &ghrest.ListWorkflowRunsOptions{
 		HeadSHA:     headSHA,
-		ListOptions: ghrest.ListOptions{PerPage: 100},
+		ListOptions: ghrest.ListOptions{PerPage: workflowRunsPerPage},
 	}
 	for {
 		workflowRuns, response, err := c.rest.Actions.ListRepositoryWorkflowRuns(ctx, owner, repo, options)

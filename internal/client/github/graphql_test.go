@@ -217,7 +217,10 @@ func TestRateLimitTransport_RetryWaitHonorsRequestContext(t *testing.T) {
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
 	require.NoError(t, err)
-	_, err = client.Do(request)
+	response, err := client.Do(request)
+	if response != nil {
+		require.NoError(t, response.Body.Close())
+	}
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, context.DeadlineExceeded))
 	assert.Equal(t, int32(1), callCount.Load())

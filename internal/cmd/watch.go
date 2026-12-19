@@ -26,6 +26,9 @@ const (
 	maxRememberedWatchEvents = 10000
 	watchFailureThreshold    = 3
 	watchCommentSinceOverlap = 5 * time.Second
+	maxWatchPullRequests     = 30
+	watchHeadSHAPrefixLength = 8
+	watchFirstLineParts      = 2
 )
 
 func (a *app) newWatchCmd() *cobra.Command {
@@ -37,7 +40,7 @@ func (a *app) newWatchCmd() *cobra.Command {
 		Use:   "watch [<pr>...]",
 		Short: "Poll one or more PRs for status and activity changes",
 		Long:  "Polls PR state, checks, comments, and reviews at a regular interval. With one --pr and no other options, the legacy activity-only watch is retained.",
-		Args:  cobra.MaximumNArgs(30),
+		Args:  cobra.MaximumNArgs(maxWatchPullRequests),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			interval, err := time.ParseDuration(intervalStr)
 			if err != nil {
@@ -191,7 +194,7 @@ func addKnownID(ids map[int64]bool, id int64, order *[]int64, orderHead *int) bo
 	if len(ids) >= watchMaxKnownIDs {
 		oldestID := (*order)[*orderHead]
 		delete(ids, oldestID)
-		*orderHead = *orderHead + 1
+		*orderHead++
 	}
 	ids[id] = true
 	*order = append(*order, id)
@@ -264,7 +267,7 @@ func parseWatchPRNumbers(arguments []string, flagPR int) ([]int, error) {
 		seen[number] = struct{}{}
 		pullRequestNumbers = append(pullRequestNumbers, number)
 	}
-	if len(pullRequestNumbers) > 30 {
+	if len(pullRequestNumbers) > maxWatchPullRequests {
 		return nil, fmt.Errorf("%w [count=%d]", ErrTooManyWatchPRs, len(pullRequestNumbers))
 	}
 	return pullRequestNumbers, nil
@@ -347,8 +350,8 @@ func runWatch(ctx context.Context, options watchOptions, services watchServices,
 				headSHA := info.HeadCommitSHA
 				if headSHA == "" {
 					headSHA = "none"
-				} else if len(headSHA) > 8 {
-					headSHA = headSHA[:8]
+				} else if len(headSHA) > watchHeadSHAPrefixLength {
+					headSHA = headSHA[:watchHeadSHAPrefixLength]
 				}
 				reviewDecision := info.ReviewDecision
 				if reviewDecision == "" {
@@ -499,7 +502,7 @@ func rememberWatchEvent(states map[int]*watchPRState, pullRequestNumber int, id 
 	if len(*eventOrder)-*eventOrderHead >= maxRememberedWatchEvents {
 		oldest := (*eventOrder)[*eventOrderHead]
 		delete(states[oldest.pullRequestNumber].eventIDs, oldest.id)
-		*eventOrderHead = *eventOrderHead + 1
+		*eventOrderHead++
 	}
 	state.eventIDs[id] = struct{}{}
 	*eventOrder = append(*eventOrder, watchEventReference{pullRequestNumber: pullRequestNumber, id: id})
@@ -552,7 +555,7 @@ func watchAuthor(author string) string {
 
 func watchEventBody(body string) string {
 	body = strings.ReplaceAll(body, "\r\n", "\n")
-	firstLine := strings.SplitN(body, "\n", 2)[0]
+	firstLine := strings.SplitN(body, "\n", watchFirstLineParts)[0]
 	firstLine = strings.ReplaceAll(firstLine, "\r", " ")
 	firstLine = strings.ReplaceAll(firstLine, "\t", " ")
 	return strings.TrimSpace(firstLine)
@@ -562,7 +565,7 @@ func watchErrorLine(err error) string {
 	if err == nil {
 		return "GitHub API request failed"
 	}
-	line := strings.SplitN(err.Error(), "\n", 2)[0]
+	line := strings.SplitN(err.Error(), "\n", watchFirstLineParts)[0]
 	line = strings.ReplaceAll(line, "\r", " ")
 	return strings.ReplaceAll(line, "\t", " ")
 }

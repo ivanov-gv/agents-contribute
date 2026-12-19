@@ -15,8 +15,11 @@ import (
 )
 
 const (
-	defaultWaitRunTimeout  = 30 * time.Minute
-	defaultWaitRunInterval = 30 * time.Second
+	defaultWaitRunTimeout          = 30 * time.Minute
+	defaultWaitRunInterval         = 30 * time.Second
+	requiredCompletedWorkflowPolls = 2
+	exitCodeGitHubUnreachable      = 3
+	exitCodeWaitRunTimeout         = 2
 )
 
 type workflowRunReader interface {
@@ -166,7 +169,7 @@ func waitForWorkflowRuns(ctx context.Context, source workflowRunReader, clock wa
 					completedWorkflowPolls = 1
 				}
 			} else {
-				completedWorkflowPolls = 2
+				completedWorkflowPolls = requiredCompletedWorkflowPolls
 			}
 			allSuccessful := true
 			for _, run := range runs {
@@ -180,7 +183,7 @@ func waitForWorkflowRuns(ctx context.Context, source workflowRunReader, clock wa
 				}
 				return &commandExitError{exitCode: 1, err: fmt.Errorf("%w [headSHA='%s']", ErrWorkflowRunFailed, headSHA)}
 			}
-			if completedWorkflowPolls >= 2 {
+			if completedWorkflowPolls >= requiredCompletedWorkflowPolls {
 				if err := printWorkflowRuns(output, runs); err != nil {
 					return fmt.Errorf("printWorkflowRuns [runCount=%d]: %w", len(runs), err)
 				}
@@ -253,7 +256,7 @@ func printWorkflowRuns(output io.Writer, runs []workflowmodel.Run) error {
 
 func waitRunGitHubUnreachable(failureSince time.Time, err error) error {
 	return &commandExitError{
-		exitCode: 3,
+		exitCode: exitCodeGitHubUnreachable,
 		err:      fmt.Errorf("%w [since='%s']: %w", ErrGitHubUnreachable, failureSince.Format(time.RFC3339), err),
 	}
 }
@@ -269,7 +272,7 @@ func workflowRunsCompleted(runs []workflowmodel.Run) bool {
 
 func workflowRunTimeout(timeout time.Duration) error {
 	return &commandExitError{
-		exitCode: 2,
+		exitCode: exitCodeWaitRunTimeout,
 		err:      fmt.Errorf("%w [timeout='%s']", ErrWaitRunTimeout, timeout),
 	}
 }

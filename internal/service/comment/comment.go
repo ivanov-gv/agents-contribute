@@ -14,6 +14,8 @@ import (
 	"github.com/ivanov-gv/contribute/internal/utils/pagination"
 )
 
+const githubRESTPageSize = 100
+
 // graphQLQuerier executes GraphQL queries
 type graphQLQuerier interface {
 	Query(ctx context.Context, q interface{}, variables map[string]interface{}) error
@@ -317,7 +319,7 @@ func (s *Service) ListForWatch(ctx context.Context, prNumber int, since time.Tim
 	restIssueComments, _, err := s.issues.ListComments(ctx, s.owner, s.repo, prNumber, &ghrest.IssueListCommentsOptions{
 		Since: &since,
 		ListOptions: ghrest.ListOptions{
-			PerPage: 100,
+			PerPage: githubRESTPageSize,
 		},
 	})
 	if err != nil {
@@ -327,7 +329,7 @@ func (s *Service) ListForWatch(ctx context.Context, prNumber int, since time.Tim
 
 	restReviews, response, err := s.pullRequests.ListReviews(ctx, s.owner, s.repo, prNumber, &ghrest.ListOptions{
 		Page:    1,
-		PerPage: 100,
+		PerPage: githubRESTPageSize,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("s.pullRequests.ListReviews [owner=%q repo=%q pr=%d page=1]: %w", s.owner, s.repo, prNumber, err)
@@ -336,7 +338,7 @@ func (s *Service) ListForWatch(ctx context.Context, prNumber int, since time.Tim
 		lastPage := response.LastPage
 		restReviews, _, err = s.pullRequests.ListReviews(ctx, s.owner, s.repo, prNumber, &ghrest.ListOptions{
 			Page:    lastPage,
-			PerPage: 100,
+			PerPage: githubRESTPageSize,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("s.pullRequests.ListReviews [owner=%q repo=%q pr=%d page=%d]: %w",
