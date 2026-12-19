@@ -4,52 +4,61 @@ package integration
 
 import (
 	"context"
-	"strings"
+	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func (s *EdgeCaseSuite) TestWatchCommentQueryUsesSinceWithoutThreads() {
+func (s *EdgeCaseSuite) TestWatchCommentsUseRESTSinceAndPageSize() {
 	since := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
-	s.server.OnGraphQL("comments(first: 100, since: $since)", map[string]interface{}{
+	s.server.OnGraphQL("viewer", map[string]interface{}{
 		"viewer": map[string]interface{}{"login": "app/test-bot"},
-		"repository": map[string]interface{}{
-			"pullRequest": map[string]interface{}{
-				"comments": map[string]interface{}{
-					"nodes": []interface{}{map[string]interface{}{
-						"databaseId": 101,
-						"author":     map[string]interface{}{"login": "alice"},
-						"body":       "recent comment",
-						"createdAt":  "2026-03-10T12:01:00Z",
-					}},
-				},
-				"reviews": map[string]interface{}{
-					"nodes": []interface{}{map[string]interface{}{
-						"databaseId": 201,
-						"author":     map[string]interface{}{"login": "alice"},
-						"body":       "approved",
-						"state":      "APPROVED",
-						"createdAt":  "2026-03-10T12:01:00Z",
-						"comments":   map[string]interface{}{"totalCount": 2},
-					}},
-				},
-			},
+	})
+	s.server.OnREST(http.MethodGet, "/repos/testowner/testrepo/issues/42/comments", http.StatusOK, []interface{}{
+		map[string]interface{}{
+			"id":         101,
+			"user":       map[string]interface{}{"login": "alice"},
+			"body":       "recent comment",
+			"created_at": "2026-03-10T12:01:00Z",
 		},
 	})
+	require.NoError(s.T(), s.server.OnRESTWithResponseHeader(http.MethodGet, "/repos/testowner/testrepo/pulls/42/reviews", http.StatusOK, []interface{}{
+		map[string]interface{}{
+			"id":           201,
+			"user":         map[string]interface{}{"login": "alice"},
+			"body":         "approved",
+			"state":        "APPROVED",
+			"submitted_at": "2026-03-10T12:01:00Z",
+		},
+	}, http.Header{"Link": []string{`<https://api.github.com/repos/testowner/testrepo/pulls/42/reviews?page=3>; rel="last"`}}))
 
 	result, err := s.commentService.ListForWatch(context.Background(), 42, since)
 	require.NoError(s.T(), err)
 	require.Len(s.T(), result.IssueComments, 1)
 	require.Len(s.T(), result.Reviews, 1)
-	assert.Equal(s.T(), 2, result.Reviews[0].CommentCount)
+	assert.Equal(s.T(), "APPROVED", result.Reviews[0].State)
 	assert.Equal(s.T(), "app/test-bot", result.ViewerLogin)
 
 	requests := s.server.Requests()
-	require.Len(s.T(), requests, 1)
-	assert.Contains(s.T(), requests[0].Body, "comments(first: 100, since: $since)")
-	assert.Contains(s.T(), requests[0].Body, "orderBy: {field: CREATED_AT, direction: DESC}")
-	assert.Contains(s.T(), requests[0].Body, `"since":"`+since.Format(time.RFC3339)+`"`)
-	assert.NotContains(s.T(), strings.ToLower(requests[0].Body), "reviewthreads")
+	require.Len(s.T(), requests, 4)
+	assert.Equal(s.T(), "/graphql", requests[0].Path)
+	assert.Equal(s.T(), "/repos/testowner/testrepo/issues/42/comments", requests[1].Path)
+	assert.Equal(s.T(), "/repos/testowner/testrepo/pulls/42/reviews", requests[2].Path)
+	assert.Equal(s.T(), "/repos/testowner/testrepo/pulls/42/reviews", requests[3].Path)
+	reviewRequestCount := 0
+	for _, request := range requests[1:] {
+		query, parseErr := url.ParseQuery(request.Query)
+		require.NoError(s.T(), parseErr)
+		assert.Equal(s.T(), "100", query.Get("per_page"))
+		if request.Path == "/repos/testowner/testrepo/issues/42/comments" {
+			assert.Equal(s.T(), since.Format(time.RFC3339), query.Get("since"))
+		} else {
+			assert.Equal(s.T(), []string{"1", "3"}[reviewRequestCount], query.Get("page"))
+			reviewRequestCount++
+		}
+	}
+	assert.Equal(s.T(), 2, reviewRequestCount)
 }

@@ -331,7 +331,7 @@ func runWatch(ctx context.Context, options watchOptions, services watchServices,
 			}
 
 			// Seed the first successful event list, then emit each new event once.
-			// Each PR round uses two GraphQL requests (state and comments/reviews) and one REST checks request at most.
+			// Each PR round uses two GraphQL requests (state and viewer identity) and up to four REST requests.
 			comments, err := services.comments.ListForWatch(ctx, number, since)
 			commentsLoaded := err == nil
 			if err != nil {

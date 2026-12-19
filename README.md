@@ -420,9 +420,9 @@ contribute issue-comment 42 "Looking into this now"
 
 ### `contribute watch`
 
-Poll one or more PRs for state, required-check, comment, and review changes. Status summaries print only when they change; existing comments and reviews are seeded silently, and later events print once. Comment polling fetches only comments since the previous round (with a short overlap), one newest-first page of up to 100 reviews, and no review threads. Comments from the authenticated user are suppressed whether GitHub identifies that user as `app/<login>` or `<login>[bot]`. The default interval is 60 seconds and the required check is `CI gate`.
+Poll one or more PRs for state, required-check, comment, and review changes. Status summaries print only when they change; existing comments and reviews are seeded silently, and later events print once. Comment polling fetches issue comments since the previous round (with a short overlap), the newest page of up to 100 reviews (using the last page when there are more than 100), and no review threads. Comments from the authenticated user are suppressed whether GitHub identifies that user as `app/<login>` or `<login>[bot]`. The default interval is 60 seconds and the required check is `CI gate`.
 
-Each PR round uses at most two GraphQL requests (PR state and incremental comments/reviews) and one REST request for check runs when a head SHA exists. At the default interval, 30 PRs use at most 3,600 GraphQL and 1,800 REST requests per hour, within each API's 5,000-request hourly budget.
+Each PR round uses at most two GraphQL requests (PR state and viewer identity) and four REST requests (incremental comments, one or two review pages, and check runs when a head SHA exists). At the default interval, 30 PRs use up to 3,600 GraphQL and 7,200 REST requests per hour; the baseline is 5,400 REST requests when each PR has a head SHA and at most 100 reviews, which can exceed the default 5,000-request REST budget.
 
 ```bash
 # watch the PR for the current branch

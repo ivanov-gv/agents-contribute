@@ -22,6 +22,7 @@ type graphQLQuerier interface {
 // issueCommenter creates top-level comments on issues/PRs
 type issueCommenter interface {
 	CreateComment(ctx context.Context, owner, repo string, number int, comment *ghrest.IssueComment) (*ghrest.IssueComment, *ghrest.Response, error)
+	ListComments(ctx context.Context, owner, repo string, number int, opts *ghrest.IssueListCommentsOptions) ([]*ghrest.IssueComment, *ghrest.Response, error)
 }
 
 // pullRequestCommenter creates and replies to PR review comments and submits reviews
@@ -29,9 +30,10 @@ type pullRequestCommenter interface {
 	CreateComment(ctx context.Context, owner, repo string, number int, comment *ghrest.PullRequestComment) (*ghrest.PullRequestComment, *ghrest.Response, error)
 	CreateCommentInReplyTo(ctx context.Context, owner, repo string, number int, body string, commentID int64) (*ghrest.PullRequestComment, *ghrest.Response, error)
 	CreateReview(ctx context.Context, owner, repo string, number int, review *ghrest.PullRequestReviewRequest) (*ghrest.PullRequestReview, *ghrest.Response, error)
+	ListReviews(ctx context.Context, owner, repo string, number int, opts *ghrest.ListOptions) ([]*ghrest.PullRequestReview, *ghrest.Response, error)
 }
 
-// Service provides comment operations — GraphQL for reads, REST for writes
+// Service provides comment operations — GraphQL for full reads and REST for watch polling and writes.
 type Service struct {
 	gql          graphQLQuerier
 	issues       issueCommenter
@@ -110,44 +112,6 @@ type reviewNode struct {
 	Reactions struct {
 		Nodes []graphql_model.ReactionNode
 	} `graphql:"reactions(first: 100)"`
-}
-
-type watchIssueCommentNode struct {
-	DatabaseID int64
-	Author     struct {
-		Login githubv4.String
-	}
-	Body      githubv4.String
-	CreatedAt githubv4.DateTime
-}
-
-type watchReviewNode struct {
-	DatabaseID int64
-	Author     struct {
-		Login githubv4.String
-	}
-	Body      githubv4.String
-	State     githubv4.String
-	CreatedAt githubv4.DateTime
-	Comments  struct {
-		TotalCount githubv4.Int
-	}
-}
-
-type watchCommentsQuery struct {
-	Viewer struct {
-		Login githubv4.String
-	}
-	Repository struct {
-		PullRequest struct {
-			Comments struct {
-				Nodes []watchIssueCommentNode
-			} `graphql:"comments(first: 100, since: $since)"`
-			Reviews struct {
-				Nodes []watchReviewNode
-			} `graphql:"reviews(first: 100, orderBy: {field: CREATED_AT, direction: DESC})"`
-		} `graphql:"pullRequest(number: $number)"`
-	} `graphql:"repository(owner: $owner, name: $repo)"`
 }
 
 // reviewThreadCommentNode holds minimal comment data for thread-level hidden detection
@@ -339,39 +303,72 @@ func (s *Service) List(ctx context.Context, prNumber int) (*CommentsResult, erro
 	}, nil
 }
 
-// ListForWatch fetches only recent comments and the latest page of reviews for a watch round.
+// ListForWatch fetches recent comments and the newest page of reviews for a watch round.
 func (s *Service) ListForWatch(ctx context.Context, prNumber int, since time.Time) (*CommentsResult, error) {
-	variables := map[string]interface{}{
-		"owner":  githubv4.String(s.owner),
-		"repo":   githubv4.String(s.repo),
-		"number": githubv4.Int(prNumber), //nolint:gosec // PR numbers fit in int32
-		"since":  githubv4.DateTime{Time: since},
+	var viewerQuery struct {
+		Viewer struct {
+			Login githubv4.String
+		}
 	}
-	var query watchCommentsQuery
-	if err := s.gql.Query(ctx, &query, variables); err != nil {
-		return nil, fmt.Errorf("s.gql.Query [pr=%d since='%s']: %w", prNumber, since.UTC().Format(time.RFC3339), err)
+	if err := s.gql.Query(ctx, &viewerQuery, nil); err != nil {
+		return nil, fmt.Errorf("s.gql.Query [query='viewer { login }']: %w", err)
 	}
 
-	issueComments := lo.Map(query.Repository.PullRequest.Comments.Nodes, func(node watchIssueCommentNode, _ int) IssueComment {
-		return IssueComment{
-			DatabaseID: node.DatabaseID,
-			Author:     string(node.Author.Login),
-			Body:       string(node.Body),
-			CreatedAt:  node.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
-		}
+	restIssueComments, _, err := s.issues.ListComments(ctx, s.owner, s.repo, prNumber, &ghrest.IssueListCommentsOptions{
+		Since: &since,
+		ListOptions: ghrest.ListOptions{
+			PerPage: 100,
+		},
 	})
-	reviews := lo.Map(query.Repository.PullRequest.Reviews.Nodes, func(node watchReviewNode, _ int) Review {
-		return Review{
-			DatabaseID:   node.DatabaseID,
-			Author:       string(node.Author.Login),
-			Body:         string(node.Body),
-			State:        string(node.State),
-			CreatedAt:    node.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
-			CommentCount: int(node.Comments.TotalCount),
+	if err != nil {
+		return nil, fmt.Errorf("s.issues.ListComments [owner=%q repo=%q pr=%d since=%q]: %w",
+			s.owner, s.repo, prNumber, since.UTC().Format(time.RFC3339), err)
+	}
+
+	restReviews, response, err := s.pullRequests.ListReviews(ctx, s.owner, s.repo, prNumber, &ghrest.ListOptions{
+		Page:    1,
+		PerPage: 100,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("s.pullRequests.ListReviews [owner=%q repo=%q pr=%d page=1]: %w", s.owner, s.repo, prNumber, err)
+	}
+	if response != nil && response.LastPage > 1 {
+		lastPage := response.LastPage
+		restReviews, _, err = s.pullRequests.ListReviews(ctx, s.owner, s.repo, prNumber, &ghrest.ListOptions{
+			Page:    lastPage,
+			PerPage: 100,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("s.pullRequests.ListReviews [owner=%q repo=%q pr=%d page=%d]: %w",
+				s.owner, s.repo, prNumber, lastPage, err)
 		}
+	}
+
+	issueComments := lo.FilterMap(restIssueComments, func(node *ghrest.IssueComment, _ int) (IssueComment, bool) {
+		if node == nil {
+			return IssueComment{}, false
+		}
+		return IssueComment{
+			DatabaseID: node.GetID(),
+			Author:     node.GetUser().GetLogin(),
+			Body:       node.GetBody(),
+			CreatedAt:  node.GetCreatedAt().UTC().Format("2006-01-02T15:04:05Z"),
+		}, true
+	})
+	reviews := lo.FilterMap(restReviews, func(node *ghrest.PullRequestReview, _ int) (Review, bool) {
+		if node == nil {
+			return Review{}, false
+		}
+		return Review{
+			DatabaseID: node.GetID(),
+			Author:     node.GetUser().GetLogin(),
+			Body:       node.GetBody(),
+			State:      node.GetState(),
+			CreatedAt:  node.GetSubmittedAt().UTC().Format("2006-01-02T15:04:05Z"),
+		}, true
 	})
 	return &CommentsResult{
-		ViewerLogin:   string(query.Viewer.Login),
+		ViewerLogin:   string(viewerQuery.Viewer.Login),
 		IssueComments: issueComments,
 		Reviews:       reviews,
 	}, nil
