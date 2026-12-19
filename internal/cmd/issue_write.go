@@ -52,6 +52,9 @@ func (a *app) newIssueCreateCmd() *cobra.Command {
 					body = string(bodyData)
 				}
 			}
+			if strings.TrimSpace(body) == "" {
+				return fmt.Errorf("%w [body=blank]", ErrIssueBodyBlank)
+			}
 			if cmd.Flags().Changed("type") && strings.TrimSpace(typeName) == "" {
 				return fmt.Errorf("%w [type=%q]", ErrIssueTypeNameRequired, typeName)
 			}

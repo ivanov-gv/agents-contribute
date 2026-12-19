@@ -112,6 +112,21 @@ Push the current branch to `origin` over HTTPS using the GitHub App token. Use `
 remote branch, `--tag <tag>` to push a tag, `--delete` to delete the selected remote ref, or `--force-with-lease` for a
 guarded force push. The command keeps the configured remote unchanged and runs Git hooks.
 
+### `contribute issue`
+
+Show an issue with `contribute issue <number>`. Create one with a non-blank body from `--body`, `--body-file <path>`, or
+`--body-file -` (stdin); optional flags set its type, milestone, labels, or parent. Milestones resolve by open milestone
+number first, then by exact title. Issue types are matched case-insensitively against the repository's available types.
+If setting a type or parent fails after creation, the issue URL is still written to stdout and the failure is reported on
+stderr with a non-zero exit status.
+
+```bash
+contribute issue 42
+contribute issue create --title "Add feature" --body-file description.md --type Feature --milestone "Sprint 2"
+contribute issue set-type 42 Bug
+contribute issue set-parent 43 42
+```
+
 ### `contribute pr`
 
 Show details about a pull request in human-readable markdown.

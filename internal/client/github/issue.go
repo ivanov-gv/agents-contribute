@@ -86,13 +86,10 @@ func (c *IssueClient) SetIssueParent(ctx context.Context, owner, repo string, ch
 	}
 	var query issueParentQuery
 	if err := c.graphql.Query(ctx, &query, variables); err != nil {
+		if isIssueNotFoundGraphQLError(err) {
+			err = fmt.Errorf("%w [child-issue-number=%d parent-issue-number=%d]: %w", ErrIssueNotFound, childNumber, parentNumber, err)
+		}
 		return fmt.Errorf("c.graphql.Query [child=%d parent=%d]: %w", childNumber, parentNumber, err)
-	}
-	if query.Repository.Parent.DatabaseID == 0 {
-		return fmt.Errorf("%w [parent-issue-number=%d]", ErrIssueNotFound, parentNumber)
-	}
-	if query.Repository.Child.DatabaseID == 0 {
-		return fmt.Errorf("%w [child-issue-number=%d]", ErrIssueNotFound, childNumber)
 	}
 
 	currentParentNumber := int(query.Repository.Child.Parent.Number)
@@ -124,12 +121,6 @@ type issueTypeNode struct {
 }
 
 type issueTypesQuery struct {
-	Organization struct {
-		ID         githubv4.ID
-		IssueTypes struct {
-			Nodes []issueTypeNode
-		} `graphql:"issueTypes(first: 100)"`
-	} `graphql:"organization(login: $owner)"`
 	Repository struct {
 		Issue struct {
 			ID githubv4.ID
@@ -138,6 +129,11 @@ type issueTypesQuery struct {
 			Nodes []issueTypeNode
 		} `graphql:"issueTypes(first: 100)"`
 	} `graphql:"repository(owner: $owner, name: $repo)"`
+}
+
+// githubv4 discards GraphQL error types and paths, so identify GitHub's canonical Issue NOT_FOUND message.
+func isIssueNotFoundGraphQLError(err error) bool {
+	return strings.Contains(err.Error(), "Could not resolve to an Issue with the number of")
 }
 
 // UpdateIssueIssueTypeInput is the input for the updateIssueIssueType mutation.
@@ -163,16 +159,13 @@ func (c *IssueClient) SetIssueType(ctx context.Context, owner, repo string, numb
 	}
 	var query issueTypesQuery
 	if err := c.graphql.Query(ctx, &query, variables); err != nil {
+		if isIssueNotFoundGraphQLError(err) {
+			err = fmt.Errorf("%w [issue-number=%d]: %w", ErrIssueNotFound, number, err)
+		}
 		return fmt.Errorf("c.graphql.Query [issue=%d]: %w", number, err)
-	}
-	if query.Repository.Issue.ID == nil || query.Repository.Issue.ID == "" {
-		return fmt.Errorf("%w [issue-number=%d]", ErrIssueNotFound, number)
 	}
 
 	issueTypes := query.Repository.IssueTypes.Nodes
-	if query.Organization.ID != nil && query.Organization.ID != "" {
-		issueTypes = query.Organization.IssueTypes.Nodes
-	}
 	var issueTypeID githubv4.ID
 	availableTypes := make([]string, 0, len(issueTypes))
 	for _, issueType := range issueTypes {
@@ -202,17 +195,27 @@ func (c *IssueClient) findMilestoneNumber(ctx context.Context, owner, repo, mile
 	milestoneNumber, parseErr := strconv.Atoi(milestone)
 	useNumber := parseErr == nil && milestoneNumber > 0
 	openMilestones := make([]string, 0, len(milestones))
+	var matchingNumber int
+	var matchingTitleNumber int
 	for _, candidate := range milestones {
 		if candidate == nil {
 			continue
 		}
-		openMilestones = append(openMilestones, candidate.GetTitle())
-		if useNumber && candidate.GetNumber() == milestoneNumber {
-			return candidate.GetNumber(), nil
+		candidateTitle := candidate.GetTitle()
+		candidateNumber := candidate.GetNumber()
+		openMilestones = append(openMilestones, candidateTitle)
+		if useNumber && candidateNumber == milestoneNumber {
+			matchingNumber = candidateNumber
 		}
-		if !useNumber && candidate.GetTitle() == milestone {
-			return candidate.GetNumber(), nil
+		if matchingTitleNumber == 0 && candidateTitle == milestone {
+			matchingTitleNumber = candidateNumber
 		}
+	}
+	if matchingNumber != 0 {
+		return matchingNumber, nil
+	}
+	if matchingTitleNumber != 0 {
+		return matchingTitleNumber, nil
 	}
 	return 0, fmt.Errorf("%w [value=%q open=%q]", ErrMilestoneNotFound, milestone, openMilestones)
 }
