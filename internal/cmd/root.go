@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 
 	ghrest "github.com/google/go-github/v69/github"
 	"github.com/rs/zerolog"
@@ -111,9 +113,18 @@ func Execute() {
 		_app.newIssueCommentCmd(),
 		_app.newIssuesCmd(),
 		_app.newWatchCmd(),
+		newPushCmd(),
 	)
 
 	if err := rootCmd.Execute(); err != nil {
-		os.Exit(1)
+		os.Exit(commandExitCode(err))
 	}
+}
+
+func commandExitCode(err error) int {
+	var exitError *exec.ExitError
+	if errors.As(err, &exitError) && exitError.ExitCode() >= 0 {
+		return exitError.ExitCode()
+	}
+	return 1
 }

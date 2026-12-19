@@ -106,6 +106,12 @@ An agent can periodically check for new comments across PRs and:
 
 ## Commands
 
+### `contribute push`
+
+Push the current branch to `origin` over HTTPS using the GitHub App token. Use `contribute push <branch>` to choose a
+remote branch, `--tag <tag>` to push a tag, `--delete` to delete the selected remote ref, or `--force-with-lease` for a
+guarded force push. The command keeps the configured remote unchanged and runs Git hooks.
+
 ### `contribute pr`
 
 Show details about a pull request in human-readable markdown.

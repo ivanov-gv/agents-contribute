@@ -1,7 +1,7 @@
 # General
 
-This project follows guidelines from https://github.com/ivanov-gv/claude-code-setup/tree/main/.claude/shared/guidelines 
+This project follows guidelines from the agents plugin: https://github.com/ivanov-gv/agents
 
-See the files for Project structure convention, Naming conventions and others. 
-Start with https://github.com/ivanov-gv/claude-code-setup/tree/main/.claude/CLAUDE.md
+Use the `code-general`, `code-golang-conventions`, `code-golang-errors`, `code-golang-structure`, and
+`code-golang-testing` skills.
 
