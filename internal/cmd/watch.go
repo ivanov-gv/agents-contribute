@@ -540,11 +540,15 @@ func watchReviewDisplay(gitHubDecision string, reviews []comment.Review, headSHA
 	if !strings.EqualFold(gitHubDecision, "APPROVED") || headSHA == "" {
 		return gitHubDecision
 	}
-	hasApprovalOnHead, approvalCommitID := watchApprovalCommitStatus(reviews, headSHA)
-	if hasApprovalOnHead || approvalCommitID == "" {
+	latestByReviewer := latestWatchReviewsByReviewer(reviews)
+	if _, hasChangesRequested := latestWatchReviewWithState(latestByReviewer, "CHANGES_REQUESTED"); hasChangesRequested {
+		return watchReviewDecisionFromReviews(reviews, headSHA)
+	}
+	hasApprovalOnHead, latestApprovalCommitID := latestWatchApprovalCommit(latestByReviewer, headSHA)
+	if hasApprovalOnHead || latestApprovalCommitID == "" {
 		return gitHubDecision
 	}
-	return "APPROVED@" + shortWatchCommit(approvalCommitID)
+	return "APPROVED@" + shortWatchCommit(latestApprovalCommitID)
 }
 
 func watchReviewDecisionFromReviews(reviews []comment.Review, headSHA string) string {
@@ -563,11 +567,11 @@ func watchReviewDecisionFromReviews(reviews []comment.Review, headSHA string) st
 	if headSHA == "" {
 		return "APPROVED"
 	}
-	hasApprovalAtHead, oldestApprovalCommitID := watchApprovalCommitStatus(reviews, headSHA)
-	if hasApprovalAtHead {
+	hasApprovalOnHead, latestApprovalCommitID := latestWatchApprovalCommit(latestByReviewer, headSHA)
+	if hasApprovalOnHead {
 		return "APPROVED"
 	}
-	return "APPROVED@" + shortWatchCommit(oldestApprovalCommitID)
+	return "APPROVED@" + shortWatchCommit(latestApprovalCommitID)
 }
 
 func latestWatchReviewsByReviewer(reviews []comment.Review) map[string]comment.Review {
@@ -603,21 +607,28 @@ func latestWatchReviewWithState(latestByReviewer map[string]comment.Review, stat
 	return latestReview, found
 }
 
-func watchApprovalCommitStatus(reviews []comment.Review, headSHA string) (bool, string) {
-	oldestApprovalCommitID := ""
-	oldestApprovalCreatedAt := ""
-	oldestApprovalDatabaseID := int64(0)
-	for _, review := range reviews {
+// latestWatchApprovalCommit reports whether the head has an approval that is still its
+// reviewer's latest state and returns the commit of the latest such approval.
+// Older approvals stay visible only when no current approval is on the head.
+func latestWatchApprovalCommit(latestByReviewer map[string]comment.Review, headSHA string) (bool, string) {
+	hasApprovalOnHead := false
+	latestApprovalCommitID := ""
+	latestApprovalCreatedAt := ""
+	latestApprovalDatabaseID := int64(0)
+	for _, review := range latestByReviewer {
 		if !strings.EqualFold(review.State, "APPROVED") {
 			continue
 		}
-		if oldestApprovalCommitID == "" || review.CreatedAt < oldestApprovalCreatedAt || review.CreatedAt == oldestApprovalCreatedAt && review.DatabaseID < oldestApprovalDatabaseID {
-			oldestApprovalCommitID = review.CommitID
-			oldestApprovalCreatedAt = review.CreatedAt
-			oldestApprovalDatabaseID = review.DatabaseID
+		if sameWatchCommit(review.CommitID, headSHA) {
+			hasApprovalOnHead = true
+		}
+		if latestApprovalCommitID == "" || review.CreatedAt > latestApprovalCreatedAt || review.CreatedAt == latestApprovalCreatedAt && review.DatabaseID > latestApprovalDatabaseID {
+			latestApprovalCommitID = review.CommitID
+			latestApprovalCreatedAt = review.CreatedAt
+			latestApprovalDatabaseID = review.DatabaseID
 		}
 	}
-	return sameWatchCommit(oldestApprovalCommitID, headSHA), oldestApprovalCommitID
+	return hasApprovalOnHead, latestApprovalCommitID
 }
 
 func sameWatchCommit(commitID, headSHA string) bool {

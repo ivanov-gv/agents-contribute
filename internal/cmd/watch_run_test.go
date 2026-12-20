@@ -17,6 +17,26 @@ import (
 	prservice "github.com/ivanov-gv/contribute/internal/service/pr"
 )
 
+const (
+	watchTestHeadSHA        = "c61413ab00000000000000000000000000000000"
+	watchTestFirstOldSHA    = "902f9b6800000000000000000000000000000000"
+	watchTestSecondOldSHA   = "b21f6c90000000000000000000000000000000000"
+	watchTestFirstOldShort  = "902f9b6"
+	watchTestSecondOldShort = "b21f6c9"
+)
+
+// watchRESTReview builds a review from the REST fields the watch poller maps:
+// id, user.login, state, commit_id and submitted_at.
+func watchRESTReview(id int64, author, state, commitID, submittedAt string) comment.Review {
+	return comment.Review{
+		DatabaseID: id,
+		Author:     author,
+		State:      state,
+		CommitID:   commitID,
+		CreatedAt:  submittedAt,
+	}
+}
+
 func TestWatchCmd_HasCheckFlag(t *testing.T) {
 	checkFlag := (&app{}).newWatchCmd().Flags().Lookup("check")
 	require.NotNil(t, checkFlag)
@@ -107,50 +127,66 @@ func TestWatchReviewDecision(t *testing.T) {
 }
 
 func TestWatchReviewDisplay(t *testing.T) {
-	headSHA := "c61413ab00000000000000000000000000000000"
-	oldCommitSHA := "902f9b6800000000000000000000000000000000"
-
 	t.Run("approval at head shows plain decision", func(t *testing.T) {
 		reviews := []comment.Review{
-			{DatabaseID: 1, Author: "alice", State: "APPROVED", CommitID: headSHA, CreatedAt: "2026-01-01T00:00:00Z"},
+			watchRESTReview(201, "alice", "APPROVED", watchTestHeadSHA, "2026-03-10T12:01:00Z"),
 		}
-		assert.Equal(t, "APPROVED", watchReviewDisplay("", reviews, headSHA))
+		assert.Equal(t, "APPROVED", watchReviewDisplay("", reviews, watchTestHeadSHA))
 	})
 
 	t.Run("approval on an older commit shows commit", func(t *testing.T) {
 		reviews := []comment.Review{
-			{DatabaseID: 1, Author: "alice", State: "APPROVED", CommitID: oldCommitSHA, CreatedAt: "2026-01-01T00:00:00Z"},
+			watchRESTReview(201, "alice", "APPROVED", watchTestFirstOldSHA, "2026-03-10T12:01:00Z"),
 		}
-		assert.Equal(t, "APPROVED@902f9b6", watchReviewDisplay("", reviews, headSHA))
+		assert.Equal(t, "APPROVED@"+watchTestFirstOldShort, watchReviewDisplay("", reviews, watchTestHeadSHA))
 	})
 
 	t.Run("changes requested on an older commit shows commit", func(t *testing.T) {
 		reviews := []comment.Review{
-			{DatabaseID: 1, Author: "alice", State: "CHANGES_REQUESTED", CommitID: oldCommitSHA, CreatedAt: "2026-01-01T00:00:00Z"},
+			watchRESTReview(201, "alice", "CHANGES_REQUESTED", watchTestFirstOldSHA, "2026-03-10T12:01:00Z"),
 		}
-		assert.Equal(t, "CHANGES_REQUESTED@902f9b6", watchReviewDisplay("", reviews, headSHA))
+		assert.Equal(t, "CHANGES_REQUESTED@"+watchTestFirstOldShort, watchReviewDisplay("", reviews, watchTestHeadSHA))
 	})
 
 	t.Run("github approval with no approval on head shows commit", func(t *testing.T) {
 		reviews := []comment.Review{
-			{DatabaseID: 1, Author: "alice", State: "APPROVED", CommitID: oldCommitSHA, CreatedAt: "2026-01-01T00:00:00Z"},
+			watchRESTReview(201, "alice", "APPROVED", watchTestFirstOldSHA, "2026-03-10T12:01:00Z"),
 		}
-		assert.Equal(t, "APPROVED@902f9b6", watchReviewDisplay("APPROVED", reviews, headSHA))
+		assert.Equal(t, "APPROVED@"+watchTestFirstOldShort, watchReviewDisplay("APPROVED", reviews, watchTestHeadSHA))
 	})
 
-	t.Run("github approval marks an older approval when a later approval is at head", func(t *testing.T) {
+	t.Run("approval at old commit followed by approval at head shows plain decision", func(t *testing.T) {
 		reviews := []comment.Review{
-			{DatabaseID: 1, Author: "alice", State: "APPROVED", CommitID: oldCommitSHA, CreatedAt: "2026-01-01T00:00:00Z"},
-			{DatabaseID: 2, Author: "alice", State: "APPROVED", CommitID: headSHA, CreatedAt: "2026-01-02T00:00:00Z"},
+			watchRESTReview(201, "alice", "APPROVED", watchTestFirstOldSHA, "2026-03-10T12:01:00Z"),
+			watchRESTReview(202, "alice", "APPROVED", watchTestHeadSHA, "2026-03-10T12:05:00Z"),
 		}
-		assert.Equal(t, "APPROVED@902f9b6", watchReviewDisplay("APPROVED", reviews, headSHA))
+		assert.Equal(t, "APPROVED", watchReviewDisplay("", reviews, watchTestHeadSHA))
+		assert.Equal(t, "APPROVED", watchReviewDisplay("APPROVED", reviews, watchTestHeadSHA))
+	})
+
+	t.Run("two approvals on old commits show the latest one when head is unapproved", func(t *testing.T) {
+		reviews := []comment.Review{
+			watchRESTReview(201, "alice", "APPROVED", watchTestFirstOldSHA, "2026-03-10T12:01:00Z"),
+			watchRESTReview(202, "alice", "APPROVED", watchTestSecondOldSHA, "2026-03-10T12:05:00Z"),
+		}
+		assert.Equal(t, "APPROVED@"+watchTestSecondOldShort, watchReviewDisplay("", reviews, watchTestHeadSHA))
+		assert.Equal(t, "APPROVED@"+watchTestSecondOldShort, watchReviewDisplay("APPROVED", reviews, watchTestHeadSHA))
+	})
+
+	t.Run("changes requested after an approval at head is not approved", func(t *testing.T) {
+		reviews := []comment.Review{
+			watchRESTReview(201, "alice", "APPROVED", watchTestHeadSHA, "2026-03-10T12:01:00Z"),
+			watchRESTReview(202, "alice", "CHANGES_REQUESTED", watchTestHeadSHA, "2026-03-10T12:05:00Z"),
+		}
+		assert.Equal(t, "CHANGES_REQUESTED", watchReviewDisplay("", reviews, watchTestHeadSHA))
+		assert.Equal(t, "CHANGES_REQUESTED", watchReviewDisplay("APPROVED", reviews, watchTestHeadSHA))
 	})
 
 	t.Run("github approval with only approvals at head stays plain", func(t *testing.T) {
 		reviews := []comment.Review{
-			{DatabaseID: 2, Author: "bob", State: "APPROVED", CommitID: headSHA, CreatedAt: "2026-01-02T00:00:00Z"},
+			watchRESTReview(202, "bob", "APPROVED", watchTestHeadSHA, "2026-03-10T12:05:00Z"),
 		}
-		assert.Equal(t, "APPROVED", watchReviewDisplay("APPROVED", reviews, headSHA))
+		assert.Equal(t, "APPROVED", watchReviewDisplay("APPROVED", reviews, watchTestHeadSHA))
 	})
 }
 
