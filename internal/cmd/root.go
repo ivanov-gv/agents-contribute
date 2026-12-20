@@ -31,7 +31,7 @@ type app struct {
 	reactionService *reaction.Service
 	reviewService   *review.Service
 	threadService   *thread.Service
-	issueService    *issue.Service
+	issueService    issueService
 }
 
 // init loads config and initializes all services.
@@ -59,7 +59,7 @@ func (a *app) init() error {
 	a.reactionService = reaction.NewService(rest, gql, cfg.Owner, cfg.Repo)
 	a.reviewService = review.NewService(gql, cfg.Owner, cfg.Repo)
 	a.threadService = thread.NewService(gql, cfg.Owner, cfg.Repo)
-	a.issueService = issue.NewService(gql, cfg.Owner, cfg.Repo)
+	a.issueService = issue.NewService(gql, ghclient.NewIssueClient(gql, rest), cfg.Owner, cfg.Repo)
 
 	return nil
 }

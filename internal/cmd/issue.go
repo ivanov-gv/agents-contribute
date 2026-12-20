@@ -10,6 +10,14 @@ import (
 	"github.com/ivanov-gv/contribute/internal/service/issue"
 )
 
+type issueService interface {
+	Get(number int) (*issue.Info, error)
+	List(limit int, labels []string) ([]issue.ListItem, error)
+	Create(options issue.CreateOptions) (issue.CreatedIssue, error)
+	SetParent(childNumber, parentNumber int) error
+	SetType(number int, typeName string) error
+}
+
 func (a *app) newIssueCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "issue <number>",
@@ -29,6 +37,7 @@ func (a *app) newIssueCmd() *cobra.Command {
 			return printOutput(cmd, info, info)
 		},
 	}
+	cmd.AddCommand(a.newIssueCreateCmd(), a.newIssueSetParentCmd(), a.newIssueSetTypeCmd())
 
 	return cmd
 }

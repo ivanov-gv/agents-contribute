@@ -1,4 +1,4 @@
-// Package issue provides GitHub issue read operations via GraphQL.
+// Package issue provides GitHub issue operations.
 package issue
 
 import (
@@ -16,16 +16,62 @@ type graphQLQuerier interface {
 	Query(ctx context.Context, q interface{}, variables map[string]interface{}) error
 }
 
-// Service provides issue operations via GraphQL
-type Service struct {
-	gql   graphQLQuerier
-	owner string
-	repo  string
+type issueWriter interface {
+	CreateIssue(ctx context.Context, owner, repo, title, body string, labels []string, milestone string) (int, string, error)
+	SetIssueParent(ctx context.Context, owner, repo string, childNumber, parentNumber int) error
+	SetIssueType(ctx context.Context, owner, repo string, number int, typeName string) error
 }
 
-// NewService creates a new issue service
-func NewService(gql graphQLQuerier, owner, repo string) *Service {
-	return &Service{gql: gql, owner: owner, repo: repo}
+// Service provides issue operations via GraphQL and REST.
+type Service struct {
+	gql    graphQLQuerier
+	writer issueWriter
+	owner  string
+	repo   string
+}
+
+// NewService creates an issue service for the selected repository.
+func NewService(gql graphQLQuerier, writer issueWriter, owner, repo string) *Service {
+	return &Service{gql: gql, writer: writer, owner: owner, repo: repo}
+}
+
+// CreateOptions contains the fields used to create an issue.
+type CreateOptions struct {
+	Title     string
+	Body      string
+	Labels    []string
+	Milestone string
+}
+
+// CreatedIssue contains the number and URL returned by GitHub after issue creation.
+type CreatedIssue struct {
+	Number int
+	URL    string
+}
+
+// Create creates an issue and returns its number and URL.
+func (s *Service) Create(options CreateOptions) (CreatedIssue, error) {
+	number, url, err := s.writer.CreateIssue(context.Background(), s.owner, s.repo, options.Title, options.Body, options.Labels, options.Milestone)
+	if err != nil {
+		return CreatedIssue{}, fmt.Errorf("s.writer.CreateIssue [title=%q]: %w", options.Title, err)
+	}
+	return CreatedIssue{Number: number, URL: url}, nil
+}
+
+// SetParent assigns a parent issue to a child issue.
+func (s *Service) SetParent(childNumber, parentNumber int) error {
+	if err := s.writer.SetIssueParent(context.Background(), s.owner, s.repo, childNumber, parentNumber); err != nil {
+		return fmt.Errorf("s.writer.SetIssueParent [child=%d parent=%d]: %w", childNumber, parentNumber, err)
+	}
+	return nil
+}
+
+// SetType assigns an issue type by name.
+func (s *Service) SetType(number int, typeName string) error {
+	if err := s.writer.SetIssueType(context.Background(), s.owner, s.repo, number, typeName); err != nil {
+		return fmt.Errorf("s.writer.SetIssueType [issue=%d type=%q]: %w", number, typeName, err)
+	}
+	return nil
 }
 
 // Info holds issue details from GraphQL

@@ -80,7 +80,7 @@ func (s *EdgeCaseSuite) SetupTest() {
 	s.reactionService = reaction.NewService(rest, gql, testOwner, testRepo)
 	s.reviewService = review.NewService(gql, testOwner, testRepo)
 	s.threadService = thread.NewService(gql, testOwner, testRepo)
-	s.issueService = issue.NewService(gql, testOwner, testRepo)
+	s.issueService = issue.NewService(gql, ghclient.NewIssueClient(gql, rest), testOwner, testRepo)
 }
 
 // newRESTClient creates a go-github client pointed at the mock server.
