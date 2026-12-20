@@ -198,6 +198,15 @@ func TestWatchReviewDisplay(t *testing.T) {
 		assert.Equal(t, "APPROVED", watchReviewDisplay("APPROVED", reviews, watchTestHeadSHA))
 	})
 
+	t.Run("head approval remains current despite a newer stale approval", func(t *testing.T) {
+		reviews := []comment.Review{
+			watchRESTReview(203, "bob", "APPROVED", watchTestHeadSHA, "2026-03-10T12:05:00Z"),
+			watchRESTReview(204, "alice", "APPROVED", watchTestFirstOldSHA, "2026-03-10T12:10:00Z"),
+		}
+		assert.Equal(t, "APPROVED", watchReviewDisplay("", reviews, watchTestHeadSHA))
+		assert.Equal(t, "APPROVED", watchReviewDisplay("APPROVED", reviews, watchTestHeadSHA))
+	})
+
 	t.Run("changes requested by another reviewer on an older commit is qualified", func(t *testing.T) {
 		reviews := []comment.Review{
 			watchRESTReview(201, "alice", "APPROVED", watchTestHeadSHA, "2026-03-10T12:01:00Z"),
