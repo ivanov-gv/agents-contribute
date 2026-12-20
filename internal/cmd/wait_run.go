@@ -20,6 +20,9 @@ const (
 	requiredCompletedWorkflowPolls = 2
 	exitCodeGitHubUnreachable      = 3
 	exitCodeWaitRunTimeout         = 2
+	waitRunNoRunsNoticeAfter       = 2 * time.Minute
+	waitRunNoRunsNoticePolls       = 4
+	waitRunShortSHALength          = 7
 )
 
 type workflowRunReader interface {
@@ -109,13 +112,17 @@ func (a *app) newWaitRunCmd() *cobra.Command {
 }
 
 func waitForWorkflowRuns(ctx context.Context, source workflowRunReader, clock waitRunClock, output io.Writer, owner, repo, headSHA, workflowName string, timeout, interval time.Duration) error {
-	deadline := clock.Now().Add(timeout)
+	startedAt := clock.Now()
+	deadline := startedAt.Add(timeout)
 	var lastCompletedWorkflowNames []string
 	completedWorkflowPolls := 0
 	consecutiveAPIErrors := 0
 	var failureSince time.Time
 	var lastAPIErr error
 	failureReported := false
+	noRunsNoticePrinted := false
+	noRunPolls := 0
+	runsEverSeen := false
 	for {
 		pollStartedAt := clock.Now()
 		runs, err := source.RunsForCommit(ctx, owner, repo, headSHA, workflowName)
@@ -159,6 +166,17 @@ func waitForWorkflowRuns(ctx context.Context, source workflowRunReader, clock wa
 			runs = matchingRuns
 		}
 		runs = newestWorkflowRuns(runs)
+		if len(runs) > 0 {
+			runsEverSeen = true
+		} else if !runsEverSeen {
+			noRunPolls++
+			if !noRunsNoticePrinted && noRunPolls >= waitRunNoRunsNoticePolls && !clock.Now().Before(startedAt.Add(waitRunNoRunsNoticeAfter)) {
+				if _, writeErr := fmt.Fprintf(output, "wait-run: no workflow runs for %s yet; the workflows may not run on this event\n", shortWaitRunSHA(headSHA)); writeErr != nil {
+					return fmt.Errorf("fmt.Fprintf [output='wait-run no runs notice']: %w", writeErr)
+				}
+				noRunsNoticePrinted = true
+			}
+		}
 		if len(runs) > 0 && workflowRunsCompleted(runs) {
 			workflowNames := namesForWorkflowRuns(runs)
 			if workflowName == "" {
@@ -275,4 +293,11 @@ func workflowRunTimeout(timeout time.Duration) error {
 		exitCode: exitCodeWaitRunTimeout,
 		err:      fmt.Errorf("%w [timeout='%s']", ErrWaitRunTimeout, timeout),
 	}
+}
+
+func shortWaitRunSHA(headSHA string) string {
+	if len(headSHA) > waitRunShortSHALength {
+		return headSHA[:waitRunShortSHALength]
+	}
+	return headSHA
 }

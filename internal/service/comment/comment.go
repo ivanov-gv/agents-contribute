@@ -66,6 +66,7 @@ type Review struct {
 	Author          string
 	Body            string
 	State           string // APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED, PENDING
+	CommitID        string
 	CreatedAt       string
 	CommentCount    int
 	Reactions       []format.Reaction
@@ -380,6 +381,7 @@ func (s *Service) ListForWatch(ctx context.Context, prNumber int, since time.Tim
 			Author:     node.GetUser().GetLogin(),
 			Body:       node.GetBody(),
 			State:      node.GetState(),
+			CommitID:   node.GetCommitID(),
 			CreatedAt:  node.GetSubmittedAt().UTC().Format("2006-01-02T15:04:05Z"),
 		}, true
 	})

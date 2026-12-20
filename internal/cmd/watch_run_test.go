@@ -106,6 +106,54 @@ func TestWatchReviewDecision(t *testing.T) {
 	}))
 }
 
+func TestWatchReviewDisplay(t *testing.T) {
+	headSHA := "c61413ab00000000000000000000000000000000"
+	oldCommitSHA := "902f9b6800000000000000000000000000000000"
+
+	t.Run("approval at head shows plain decision", func(t *testing.T) {
+		reviews := []comment.Review{
+			{DatabaseID: 1, Author: "alice", State: "APPROVED", CommitID: headSHA, CreatedAt: "2026-01-01T00:00:00Z"},
+		}
+		assert.Equal(t, "APPROVED", watchReviewDisplay("", reviews, headSHA))
+	})
+
+	t.Run("approval on an older commit shows commit", func(t *testing.T) {
+		reviews := []comment.Review{
+			{DatabaseID: 1, Author: "alice", State: "APPROVED", CommitID: oldCommitSHA, CreatedAt: "2026-01-01T00:00:00Z"},
+		}
+		assert.Equal(t, "APPROVED@902f9b6", watchReviewDisplay("", reviews, headSHA))
+	})
+
+	t.Run("changes requested on an older commit shows commit", func(t *testing.T) {
+		reviews := []comment.Review{
+			{DatabaseID: 1, Author: "alice", State: "CHANGES_REQUESTED", CommitID: oldCommitSHA, CreatedAt: "2026-01-01T00:00:00Z"},
+		}
+		assert.Equal(t, "CHANGES_REQUESTED@902f9b6", watchReviewDisplay("", reviews, headSHA))
+	})
+
+	t.Run("github approval with no approval on head shows commit", func(t *testing.T) {
+		reviews := []comment.Review{
+			{DatabaseID: 1, Author: "alice", State: "APPROVED", CommitID: oldCommitSHA, CreatedAt: "2026-01-01T00:00:00Z"},
+		}
+		assert.Equal(t, "APPROVED@902f9b6", watchReviewDisplay("APPROVED", reviews, headSHA))
+	})
+
+	t.Run("github approval marks an older approval when a later approval is at head", func(t *testing.T) {
+		reviews := []comment.Review{
+			{DatabaseID: 1, Author: "alice", State: "APPROVED", CommitID: oldCommitSHA, CreatedAt: "2026-01-01T00:00:00Z"},
+			{DatabaseID: 2, Author: "alice", State: "APPROVED", CommitID: headSHA, CreatedAt: "2026-01-02T00:00:00Z"},
+		}
+		assert.Equal(t, "APPROVED@902f9b6", watchReviewDisplay("APPROVED", reviews, headSHA))
+	})
+
+	t.Run("github approval with only approvals at head stays plain", func(t *testing.T) {
+		reviews := []comment.Review{
+			{DatabaseID: 2, Author: "bob", State: "APPROVED", CommitID: headSHA, CreatedAt: "2026-01-02T00:00:00Z"},
+		}
+		assert.Equal(t, "APPROVED", watchReviewDisplay("APPROVED", reviews, headSHA))
+	})
+}
+
 func TestSameWatchAuthorMatchesAppAliases(t *testing.T) {
 	assert.True(t, sameWatchAuthor("app/example", "example[bot]"))
 	assert.True(t, sameWatchAuthor("example[bot]", "app/example"))
@@ -456,6 +504,23 @@ func TestWaitForWorkflowRuns(t *testing.T) {
 		require.ErrorIs(t, err, ErrWaitRunTimeout)
 		assert.Equal(t, 2, commandExitCode(err))
 		assert.Equal(t, 4, polls)
+	})
+
+	t.Run("prints no-runs notice once and keeps waiting until timeout", func(t *testing.T) {
+		var polls int
+		source := workflowRunReaderFunc(func(context.Context, string, string, string, string) ([]workflowmodel.Run, error) {
+			polls++
+			return nil, nil
+		})
+		clock := &fakeWaitRunClock{now: start}
+		var output bytes.Buffer
+		err := waitForWorkflowRuns(context.Background(), source, clock, &output, "owner", "repo", "abcdef1234567890", "", 5*time.Minute, time.Minute)
+		require.ErrorIs(t, err, ErrWaitRunTimeout)
+		var exitErr *commandExitError
+		require.ErrorAs(t, err, &exitErr)
+		assert.Equal(t, exitCodeWaitRunTimeout, exitErr.ExitCode())
+		assert.Equal(t, 1, strings.Count(output.String(), "wait-run: no workflow runs for abcdef1 yet; the workflows may not run on this event"))
+		assert.GreaterOrEqual(t, polls, 5)
 	})
 
 	t.Run("accepts success first observed at the deadline", func(t *testing.T) {
