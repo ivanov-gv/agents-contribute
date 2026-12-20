@@ -23,7 +23,7 @@ func (a *app) newCommentsCmd() *cobra.Command {
 
 			showHidden, _ := cmd.Flags().GetBool("show-hidden")
 
-			result, err := a.commentService.List(number)
+			result, err := a.commentService.List(cmd.Context(), number)
 			if err != nil {
 				return fmt.Errorf("commentService.List [pr=%d]: %w", number, err)
 			}

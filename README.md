@@ -420,16 +420,34 @@ contribute issue-comment 42 "Looking into this now"
 
 ### `contribute watch`
 
-Poll for new activity on a PR and print changes as they appear.
+Poll one or more PRs for state, required-check, comment, and review changes. Status summaries print only when they change; existing comments and reviews are seeded silently, and later events print once. Comment polling fetches all issue-comment pages since that PR's last successful round (with a short overlap), the newest page of up to 100 reviews (using the last page when there are more than 100), and no review threads. The authenticated user's login is fetched once per watch run; their comments are suppressed whether GitHub identifies that user as `app/<login>` or `<login>[bot]`. The default interval is 60 seconds and the required check is `CI gate`.
+
+Each PR round uses one GraphQL request (PR state) and up to four REST requests when issue comments fit on one page (comments, one or two review pages, and check runs when a head SHA exists); extra issue-comment pages add one REST request each. The viewer lookup adds one GraphQL request per watch run. At the default interval, 30 PRs use about 1,800 GraphQL requests per hour plus that viewer lookup, and up to 7,200 REST requests per hour plus extra comment pages; the baseline is 5,400 REST requests when each PR has a head SHA and at most 100 reviews, which can exceed the default 5,000-request REST budget.
 
 ```bash
-# poll every 30 seconds (default)
+# watch the PR for the current branch
 contribute watch
 
-# custom interval
+# watch multiple PRs
+contribute watch 42 43
+
+# select the required check and poll interval
+contribute watch 42 --check "CI gate" --interval 15s
+
+# custom interval for the current branch
 contribute watch --interval 1m
 
-contribute watch --pr 42 --interval 15s
+# the original activity-only mode remains for a single --pr without other options
+contribute watch --pr 42
+```
+
+### `contribute wait-run`
+
+Wait for the newest GitHub Actions run of each workflow for a commit to complete. Without `--workflow`, it requires the same set of workflows to be completed with `success`, `skipped`, or `neutral` conclusions in two consecutive polls before returning success. It prints each selected workflow name, conclusion, and URL; exits 0 on success, 1 when a run fails, 2 when the timeout expires, and 3 when GitHub remains unreachable until the timeout. Transient API failures are retried, with one diagnostic line after three consecutive failures. Use `--workflow` to wait for one exact workflow name.
+
+```bash
+contribute wait-run --sha "$COMMIT_SHA"
+contribute wait-run --sha "$COMMIT_SHA" --workflow "CI gate" --timeout 45m --interval 30s
 ```
 
 ### `contribute token`

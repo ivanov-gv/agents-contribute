@@ -26,7 +26,7 @@ func (a *app) newReviewCommentCmd() *cobra.Command {
 			}
 
 			// get head commit SHA from PR
-			info, err := a.prService.Get(number)
+			info, err := a.prService.Get(cmd.Context(), number)
 			if err != nil {
 				return fmt.Errorf("prService.Get [number=%d]: %w", number, err)
 			}

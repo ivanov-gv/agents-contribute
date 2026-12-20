@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/stretchr/testify/assert"
@@ -18,7 +19,7 @@ func (s *EdgeCaseSuite) TestGraphQL_ServerError() {
 	s.server.OnGraphQLRaw(prQueryPattern, http.StatusInternalServerError,
 		`{"message":"Internal Server Error"}`)
 
-	_, err := s.prService.Get(42)
+	_, err := s.prService.Get(context.Background(), 42)
 	require.Error(s.T(), err)
 }
 
@@ -27,7 +28,7 @@ func (s *EdgeCaseSuite) TestGraphQL_GraphQLErrors() {
 	s.server.OnGraphQLError(prQueryPattern, http.StatusOK,
 		"Could not resolve to a PullRequest with the number of 999.", "NOT_FOUND")
 
-	_, err := s.prService.Get(999)
+	_, err := s.prService.Get(context.Background(), 999)
 	require.Error(s.T(), err)
 }
 
@@ -62,7 +63,7 @@ func (s *EdgeCaseSuite) TestREST_ServerError() {
 // when no rule matches, so tests fail clearly rather than silently.
 func (s *EdgeCaseSuite) TestGraphQL_NoMatchingRule() {
 	// register NO rules — any query should return MOCK_NO_MATCH error
-	_, err := s.prService.Get(42)
+	_, err := s.prService.Get(context.Background(), 42)
 	require.Error(s.T(), err)
 }
 
@@ -71,7 +72,7 @@ func (s *EdgeCaseSuite) TestGraphQL_MultipleRules_FirstMatchWins() {
 	s.server.OnGraphQL(prQueryPattern, prData(42, "First rule wins", "OPEN"))
 	s.server.OnGraphQL(prQueryPattern, prData(42, "Second rule loses", "CLOSED"))
 
-	info, err := s.prService.Get(42)
+	info, err := s.prService.Get(context.Background(), 42)
 	require.NoError(s.T(), err)
 	assert.Equal(s.T(), "First rule wins", info.Title)
 }

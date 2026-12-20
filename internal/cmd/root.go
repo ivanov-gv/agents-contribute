@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 
 	ghrest "github.com/google/go-github/v69/github"
 	"github.com/rs/zerolog"
@@ -27,6 +26,8 @@ type app struct {
 	cfg             *config.Config
 	prService       *pr.Service
 	mergeService    mergeRunner
+	checkRunService watchCheckRunReader
+	workflowService workflowRunReader
 	commentService  *comment.Service
 	reactionService *reaction.Service
 	reviewService   *review.Service
@@ -48,13 +49,21 @@ func (a *app) init() error {
 	} else {
 		gql = ghclient.NewGraphQLClient(cfg.Token)
 	}
-	rest := ghrest.NewClient(nil).WithAuthToken(cfg.Token)
+	var rest *ghrest.Client
+	if cfg.Provider != nil {
+		rest = ghclient.NewRESTClientWithProvider(cfg.Provider)
+	} else {
+		rest = ghclient.NewRESTClient(cfg.Token)
+	}
 
 	log.Debug().Str("owner", cfg.Owner).Str("repo", cfg.Repo).Msg("config loaded")
 
 	a.cfg = cfg
 	a.prService = pr.NewService(gql, cfg.Owner, cfg.Repo)
-	a.mergeService = pr.NewMergeService(ghclient.NewMergeClient(gql, rest), cfg.Owner, cfg.Repo)
+	mergeClient := ghclient.NewMergeClient(gql, rest)
+	a.mergeService = pr.NewMergeService(mergeClient, cfg.Owner, cfg.Repo)
+	a.checkRunService = mergeClient
+	a.workflowService = ghclient.NewWorkflowClient(rest)
 	a.commentService = comment.NewService(gql, rest, cfg.Owner, cfg.Repo)
 	a.reactionService = reaction.NewService(rest, gql, cfg.Owner, cfg.Repo)
 	a.reviewService = review.NewService(gql, cfg.Owner, cfg.Repo)
@@ -124,6 +133,7 @@ func newRootCmd() *cobra.Command {
 		_app.newIssueCommentCmd(),
 		_app.newIssuesCmd(),
 		_app.newWatchCmd(),
+		_app.newWaitRunCmd(),
 		newPushCmd(),
 	)
 
@@ -131,9 +141,9 @@ func newRootCmd() *cobra.Command {
 }
 
 func commandExitCode(err error) int {
-	var exitError *exec.ExitError
-	if errors.As(err, &exitError) && exitError.ExitCode() >= 0 {
-		return exitError.ExitCode()
+	var exitCodeError interface{ ExitCode() int }
+	if errors.As(err, &exitCodeError) && exitCodeError.ExitCode() >= 0 {
+		return exitCodeError.ExitCode()
 	}
 	return 1
 }

@@ -1,8 +1,12 @@
 package github
 
 import (
+	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -84,6 +88,33 @@ func TestRateLimitTransport_RetryOn429_EventuallySucceeds(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, int32(3), callCount.Load()) //nolint:mnd // expects 3 calls: 2 failures + 1 success
+}
+
+func TestRateLimitTransport_RetryContinuesWhenClosingLimitedResponseFails(t *testing.T) {
+	attempts := 0
+	inner := roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+		attempts++
+		response := &http.Response{Header: make(http.Header), Request: request}
+		if attempts == 1 {
+			response.StatusCode = http.StatusTooManyRequests
+			response.Body = closeErrorBody{Reader: strings.NewReader("{}")}
+			return response, nil
+		}
+		response.StatusCode = http.StatusOK
+		response.Body = io.NopCloser(strings.NewReader(`{"data":{}}`))
+		return response, nil
+	})
+	originalBackoff := initialBackoff
+	initialBackoff = time.Millisecond
+	t.Cleanup(func() { initialBackoff = originalBackoff })
+	transport := makeTransport("token", inner)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "https://api.github.com/graphql", nil)
+
+	response, err := transport.RoundTrip(request)
+	require.NoError(t, err)
+	require.NoError(t, response.Body.Close())
+	assert.Equal(t, http.StatusOK, response.StatusCode)
+	assert.Equal(t, 2, attempts)
 }
 
 // TestRateLimitTransport_403_NoRateLimitSignal verifies that a plain 403 (no rate-limit
@@ -200,8 +231,46 @@ func TestRateLimitTransport_RespectsRetryAfterHeader(t *testing.T) {
 	assert.Equal(t, int32(2), callCount.Load()) //nolint:mnd // 1 failure + 1 success
 }
 
+func TestRateLimitTransport_RetryWaitHonorsRequestContext(t *testing.T) {
+	var callCount atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		callCount.Add(1)
+		writer.Header().Set(retryAfterHeader, "60")
+		writer.WriteHeader(http.StatusTooManyRequests)
+		_, _ = writer.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+
+	client := &http.Client{Transport: makeTransport("token", http.DefaultTransport)}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+	response, err := client.Do(request)
+	if response != nil {
+		require.NoError(t, response.Body.Close())
+	}
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, context.DeadlineExceeded))
+	assert.Equal(t, int32(1), callCount.Load())
+}
+
 func TestNewGraphQLClient_CreatesClient(t *testing.T) {
 	// smoke test: NewGraphQLClient returns a non-nil client
 	client := NewGraphQLClient("test-token")
 	assert.NotNil(t, client)
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (roundTripper roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return roundTripper(request)
+}
+
+type closeErrorBody struct {
+	io.Reader
+}
+
+func (closeErrorBody) Close() error {
+	return errors.New("test close error")
 }

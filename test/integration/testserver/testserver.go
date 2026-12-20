@@ -5,17 +5,22 @@ package testserver
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 )
+
+var commentsSinceArgument = regexp.MustCompile(`comments\s*\([^)]*\bsince\s*:`)
 
 // Request records an incoming HTTP request for test assertions.
 type Request struct {
 	Method string
 	Path   string
+	Query  string
 	Body   string
 	Header http.Header
 }
@@ -29,12 +34,15 @@ type graphQLRule struct {
 
 // restRule matches a REST request by method and path prefix, returning a canned response.
 type restRule struct {
-	method      string
-	path        string
-	statusCode  int
-	response    json.RawMessage
-	headerName  string
-	headerValue string
+	method          string
+	path            string
+	queryName       string
+	queryValue      string
+	statusCode      int
+	response        json.RawMessage
+	headerName      string
+	headerValue     string
+	responseHeaders http.Header
 }
 
 // Server is a mock GitHub API server that returns canned responses.
@@ -122,6 +130,43 @@ func (s *Server) OnRESTWithHeader(method, path string, statusCode int, response 
 	s.onREST(method, path, statusCode, response, headerName, headerValue)
 }
 
+// OnRESTWithQuery registers a REST response that also matches a query parameter.
+func (s *Server) OnRESTWithQuery(method, path, queryName, queryValue string, statusCode int, response interface{}) error {
+	data, err := json.Marshal(response)
+	if err != nil {
+		return fmt.Errorf("json.Marshal [response=%T]: %w", response, err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.restRules = append(s.restRules, restRule{
+		method:     method,
+		path:       path,
+		queryName:  queryName,
+		queryValue: queryValue,
+		statusCode: statusCode,
+		response:   data,
+	})
+	return nil
+}
+
+// OnRESTWithResponseHeader registers a REST response with response headers.
+func (s *Server) OnRESTWithResponseHeader(method, path string, statusCode int, response interface{}, headers http.Header) error {
+	data, err := json.Marshal(response)
+	if err != nil {
+		return fmt.Errorf("json.Marshal [response=%T]: %w", response, err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.restRules = append(s.restRules, restRule{
+		method:          method,
+		path:            path,
+		statusCode:      statusCode,
+		response:        data,
+		responseHeaders: headers.Clone(),
+	})
+	return nil
+}
+
 func (s *Server) onREST(method, path string, statusCode int, response interface{}, headerName, headerValue string) {
 	data, _ := json.Marshal(response)
 	s.mu.Lock()
@@ -162,7 +207,7 @@ func (s *Server) handler(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 
 	s.mu.Lock()
-	s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.Path, Body: string(body), Header: r.Header.Clone()})
+	s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Body: string(body), Header: r.Header.Clone()})
 	s.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -182,6 +227,11 @@ func (s *Server) handleGraphQL(w http.ResponseWriter, body []byte) {
 		Query string `json:"query"`
 	}
 	_ = json.Unmarshal(body, &req)
+	if commentsSinceArgument.MatchString(req.Query) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"errors":[{"message":"Field 'comments' doesn't accept argument 'since'","type":"undefinedField"}]}`))
+		return
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -215,7 +265,13 @@ func (s *Server) handleREST(w http.ResponseWriter, r *http.Request) {
 
 	for _, rule := range s.restRules {
 		if rule.method == r.Method && strings.HasPrefix(r.URL.Path, rule.path) &&
+			(rule.queryName == "" || r.URL.Query().Get(rule.queryName) == rule.queryValue) &&
 			(rule.headerName == "" || r.Header.Get(rule.headerName) == rule.headerValue) {
+			for name, values := range rule.responseHeaders {
+				for _, value := range values {
+					w.Header().Add(name, value)
+				}
+			}
 			w.WriteHeader(rule.statusCode)
 			_, _ = w.Write(rule.response)
 			return

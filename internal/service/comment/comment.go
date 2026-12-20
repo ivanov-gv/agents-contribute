@@ -3,6 +3,7 @@ package comment
 import (
 	"context"
 	"fmt"
+	"time"
 
 	ghrest "github.com/google/go-github/v69/github"
 	"github.com/samber/lo"
@@ -13,6 +14,8 @@ import (
 	"github.com/ivanov-gv/contribute/internal/utils/pagination"
 )
 
+const githubRESTPageSize = 100
+
 // graphQLQuerier executes GraphQL queries
 type graphQLQuerier interface {
 	Query(ctx context.Context, q interface{}, variables map[string]interface{}) error
@@ -21,6 +24,7 @@ type graphQLQuerier interface {
 // issueCommenter creates top-level comments on issues/PRs
 type issueCommenter interface {
 	CreateComment(ctx context.Context, owner, repo string, number int, comment *ghrest.IssueComment) (*ghrest.IssueComment, *ghrest.Response, error)
+	ListComments(ctx context.Context, owner, repo string, number int, opts *ghrest.IssueListCommentsOptions) ([]*ghrest.IssueComment, *ghrest.Response, error)
 }
 
 // pullRequestCommenter creates and replies to PR review comments and submits reviews
@@ -28,9 +32,10 @@ type pullRequestCommenter interface {
 	CreateComment(ctx context.Context, owner, repo string, number int, comment *ghrest.PullRequestComment) (*ghrest.PullRequestComment, *ghrest.Response, error)
 	CreateCommentInReplyTo(ctx context.Context, owner, repo string, number int, body string, commentID int64) (*ghrest.PullRequestComment, *ghrest.Response, error)
 	CreateReview(ctx context.Context, owner, repo string, number int, review *ghrest.PullRequestReviewRequest) (*ghrest.PullRequestReview, *ghrest.Response, error)
+	ListReviews(ctx context.Context, owner, repo string, number int, opts *ghrest.ListOptions) ([]*ghrest.PullRequestReview, *ghrest.Response, error)
 }
 
-// Service provides comment operations — GraphQL for reads, REST for writes
+// Service provides comment operations — GraphQL for full reads and REST for watch polling and writes.
 type Service struct {
 	gql          graphQLQuerier
 	issues       issueCommenter
@@ -186,7 +191,7 @@ type reviewThreadsPageQuery struct {
 }
 
 // List fetches all issue comments and reviews for a PR
-func (s *Service) List(prNumber int) (*CommentsResult, error) {
+func (s *Service) List(ctx context.Context, prNumber int) (*CommentsResult, error) {
 	baseVars := map[string]interface{}{
 		"owner":  githubv4.String(s.owner),
 		"repo":   githubv4.String(s.repo),
@@ -194,7 +199,7 @@ func (s *Service) List(prNumber int) (*CommentsResult, error) {
 	}
 
 	var query commentsQuery
-	if err := s.gql.Query(context.Background(), &query, baseVars); err != nil {
+	if err := s.gql.Query(ctx, &query, baseVars); err != nil {
 		return nil, fmt.Errorf("gql.Query [pr=%d]: %w", prNumber, err)
 	}
 
@@ -212,7 +217,7 @@ func (s *Service) List(prNumber int) (*CommentsResult, error) {
 			"cursor": pi.Cursor(),
 		}
 		var page issueCommentsPageQuery
-		if err := s.gql.Query(context.Background(), &page, vars); err != nil {
+		if err := s.gql.Query(ctx, &page, vars); err != nil {
 			return nil, fmt.Errorf("gql.Query comments page [pr=%d]: %w", prNumber, err)
 		}
 		allCommentNodes = append(allCommentNodes, page.Repository.PullRequest.Comments.Nodes...)
@@ -228,7 +233,7 @@ func (s *Service) List(prNumber int) (*CommentsResult, error) {
 			"cursor": pi.Cursor(),
 		}
 		var page reviewsPageQuery
-		if err := s.gql.Query(context.Background(), &page, vars); err != nil {
+		if err := s.gql.Query(ctx, &page, vars); err != nil {
 			return nil, fmt.Errorf("gql.Query reviews page [pr=%d]: %w", prNumber, err)
 		}
 		allReviewNodes = append(allReviewNodes, page.Repository.PullRequest.Reviews.Nodes...)
@@ -244,7 +249,7 @@ func (s *Service) List(prNumber int) (*CommentsResult, error) {
 			"cursor": pi.Cursor(),
 		}
 		var page reviewThreadsPageQuery
-		if err := s.gql.Query(context.Background(), &page, vars); err != nil {
+		if err := s.gql.Query(ctx, &page, vars); err != nil {
 			return nil, fmt.Errorf("gql.Query review threads page [pr=%d]: %w", prNumber, err)
 		}
 		allThreadNodes = append(allThreadNodes, page.Repository.PullRequest.ReviewThreads.Nodes...)
@@ -295,6 +300,91 @@ func (s *Service) List(prNumber int) (*CommentsResult, error) {
 
 	return &CommentsResult{
 		ViewerLogin:   string(query.Viewer.Login),
+		IssueComments: issueComments,
+		Reviews:       reviews,
+	}, nil
+}
+
+// ViewerLogin fetches the authenticated user's login for suppressing the watcher's own comments.
+func (s *Service) ViewerLogin(ctx context.Context) (string, error) {
+	var viewerQuery struct {
+		Viewer struct {
+			Login githubv4.String
+		}
+	}
+	if err := s.gql.Query(ctx, &viewerQuery, nil); err != nil {
+		return "", fmt.Errorf("s.gql.Query [query='viewer { login }']: %w", err)
+	}
+	return string(viewerQuery.Viewer.Login), nil
+}
+
+// ListForWatch fetches recent comments and the newest page of reviews for a watch round.
+func (s *Service) ListForWatch(ctx context.Context, prNumber int, since time.Time, viewerLogin string) (*CommentsResult, error) {
+	listOptions := &ghrest.IssueListCommentsOptions{
+		Since: &since,
+		ListOptions: ghrest.ListOptions{
+			Page:    1,
+			PerPage: githubRESTPageSize,
+		},
+	}
+	var restIssueComments []*ghrest.IssueComment
+	for {
+		pageComments, response, err := s.issues.ListComments(ctx, s.owner, s.repo, prNumber, listOptions)
+		if err != nil {
+			return nil, fmt.Errorf("s.issues.ListComments [owner=%q repo=%q pr=%d page=%d since=%q]: %w",
+				s.owner, s.repo, prNumber, listOptions.Page, since.UTC().Format(time.RFC3339), err)
+		}
+		restIssueComments = append(restIssueComments, pageComments...)
+		if response == nil || response.NextPage == 0 {
+			break
+		}
+		listOptions.Page = response.NextPage
+	}
+
+	restReviews, response, err := s.pullRequests.ListReviews(ctx, s.owner, s.repo, prNumber, &ghrest.ListOptions{
+		Page:    1,
+		PerPage: githubRESTPageSize,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("s.pullRequests.ListReviews [owner=%q repo=%q pr=%d page=1]: %w", s.owner, s.repo, prNumber, err)
+	}
+	if response != nil && response.LastPage > 1 {
+		lastPage := response.LastPage
+		restReviews, _, err = s.pullRequests.ListReviews(ctx, s.owner, s.repo, prNumber, &ghrest.ListOptions{
+			Page:    lastPage,
+			PerPage: githubRESTPageSize,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("s.pullRequests.ListReviews [owner=%q repo=%q pr=%d page=%d]: %w",
+				s.owner, s.repo, prNumber, lastPage, err)
+		}
+	}
+
+	issueComments := lo.FilterMap(restIssueComments, func(node *ghrest.IssueComment, _ int) (IssueComment, bool) {
+		if node == nil {
+			return IssueComment{}, false
+		}
+		return IssueComment{
+			DatabaseID: node.GetID(),
+			Author:     node.GetUser().GetLogin(),
+			Body:       node.GetBody(),
+			CreatedAt:  node.GetCreatedAt().UTC().Format("2006-01-02T15:04:05Z"),
+		}, true
+	})
+	reviews := lo.FilterMap(restReviews, func(node *ghrest.PullRequestReview, _ int) (Review, bool) {
+		if node == nil {
+			return Review{}, false
+		}
+		return Review{
+			DatabaseID: node.GetID(),
+			Author:     node.GetUser().GetLogin(),
+			Body:       node.GetBody(),
+			State:      node.GetState(),
+			CreatedAt:  node.GetSubmittedAt().UTC().Format("2006-01-02T15:04:05Z"),
+		}, true
+	})
+	return &CommentsResult{
+		ViewerLogin:   viewerLogin,
 		IssueComments: issueComments,
 		Reviews:       reviews,
 	}, nil
