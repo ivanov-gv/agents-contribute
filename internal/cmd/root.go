@@ -26,6 +26,7 @@ import (
 type app struct {
 	cfg             *config.Config
 	prService       *pr.Service
+	mergeService    mergeRunner
 	commentService  *comment.Service
 	reactionService *reaction.Service
 	reviewService   *review.Service
@@ -53,6 +54,7 @@ func (a *app) init() error {
 
 	a.cfg = cfg
 	a.prService = pr.NewService(gql, cfg.Owner, cfg.Repo)
+	a.mergeService = pr.NewMergeService(ghclient.NewMergeClient(gql, rest), cfg.Owner, cfg.Repo)
 	a.commentService = comment.NewService(gql, rest, cfg.Owner, cfg.Repo)
 	a.reactionService = reaction.NewService(rest, gql, cfg.Owner, cfg.Repo)
 	a.reviewService = review.NewService(gql, cfg.Owner, cfg.Repo)
@@ -107,6 +109,7 @@ func newRootCmd() *cobra.Command {
 		newTokenCmd(),
 		// authenticated commands — app is initialized via PersistentPreRunE
 		_app.newPRCmd(),
+		_app.newMergeCmd(),
 		_app.newCommentsCmd(),
 		_app.newCommentCmd(),
 		_app.newReactCmd(),
