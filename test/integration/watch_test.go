@@ -39,6 +39,7 @@ func (s *EdgeCaseSuite) TestWatchCommentsUseRESTSinceAndPageSize() {
 			"user":         map[string]interface{}{"login": "alice"},
 			"body":         "approved",
 			"state":        "APPROVED",
+			"commit_id":    "902f9b6800000000000000000000000000000000",
 			"submitted_at": "2026-03-10T12:01:00Z",
 		},
 	}, http.Header{"Link": []string{`<https://api.github.com/repos/testowner/testrepo/pulls/42/reviews?page=3>; rel="last"`}}))
@@ -52,6 +53,7 @@ func (s *EdgeCaseSuite) TestWatchCommentsUseRESTSinceAndPageSize() {
 	assert.Equal(s.T(), "next page comment", result.IssueComments[1].Body)
 	require.Len(s.T(), result.Reviews, 1)
 	assert.Equal(s.T(), "APPROVED", result.Reviews[0].State)
+	assert.Equal(s.T(), "902f9b6800000000000000000000000000000000", result.Reviews[0].CommitID)
 	assert.Equal(s.T(), "app/test-bot", result.ViewerLogin)
 
 	requests := s.server.Requests()
