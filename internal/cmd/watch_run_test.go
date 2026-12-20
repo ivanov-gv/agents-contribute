@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -18,9 +19,9 @@ import (
 )
 
 const (
-	watchTestHeadSHA        = "c61413ab00000000000000000000000000000000"
-	watchTestFirstOldSHA    = "902f9b6800000000000000000000000000000000"
-	watchTestSecondOldSHA   = "b21f6c90000000000000000000000000000000000"
+	watchTestHeadSHA        = "c61413ab43068238c99bb5dec73a66469e4a64ae"
+	watchTestFirstOldSHA    = "902f9b682cd5ec6011bdc9a17d137857d906b463"
+	watchTestSecondOldSHA   = "b21f6c9000000000000000000000000000000000"
 	watchTestFirstOldShort  = "902f9b6"
 	watchTestSecondOldShort = "b21f6c9"
 )
@@ -34,6 +35,14 @@ func watchRESTReview(id int64, author, state, commitID, submittedAt string) comm
 		State:      state,
 		CommitID:   commitID,
 		CreatedAt:  submittedAt,
+	}
+}
+
+func watchTestPR48Reviews() []comment.Review {
+	return []comment.Review{
+		watchRESTReview(6426150503, "ivanov-gv", "APPROVED", watchTestFirstOldSHA, "2026-12-19T20:19:32Z"),
+		watchRESTReview(6426270198, "ivanov-gv", "APPROVED", watchTestFirstOldSHA, "2026-12-19T20:49:37Z"),
+		watchRESTReview(6428569485, "ivanov-gv", "APPROVED", watchTestHeadSHA, "2026-12-20T05:41:43Z"),
 	}
 }
 
@@ -127,6 +136,12 @@ func TestWatchReviewDecision(t *testing.T) {
 }
 
 func TestWatchReviewDisplay(t *testing.T) {
+	t.Run("fixture commit SHAs are full length", func(t *testing.T) {
+		assert.Len(t, watchTestHeadSHA, 40)
+		assert.Len(t, watchTestFirstOldSHA, 40)
+		assert.Len(t, watchTestSecondOldSHA, 40)
+	})
+
 	t.Run("approval at head shows plain decision", func(t *testing.T) {
 		reviews := []comment.Review{
 			watchRESTReview(201, "alice", "APPROVED", watchTestHeadSHA, "2026-03-10T12:01:00Z"),
@@ -148,6 +163,13 @@ func TestWatchReviewDisplay(t *testing.T) {
 		assert.Equal(t, "CHANGES_REQUESTED@"+watchTestFirstOldShort, watchReviewDisplay("", reviews, watchTestHeadSHA))
 	})
 
+	t.Run("github changes requested on an older commit shows commit", func(t *testing.T) {
+		reviews := []comment.Review{
+			watchRESTReview(201, "alice", "CHANGES_REQUESTED", watchTestFirstOldSHA, "2026-03-10T12:01:00Z"),
+		}
+		assert.Equal(t, "CHANGES_REQUESTED@"+watchTestFirstOldShort, watchReviewDisplay("CHANGES_REQUESTED", reviews, watchTestHeadSHA))
+	})
+
 	t.Run("github approval with no approval on head shows commit", func(t *testing.T) {
 		reviews := []comment.Review{
 			watchRESTReview(201, "alice", "APPROVED", watchTestFirstOldSHA, "2026-03-10T12:01:00Z"),
@@ -162,6 +184,28 @@ func TestWatchReviewDisplay(t *testing.T) {
 		}
 		assert.Equal(t, "APPROVED", watchReviewDisplay("", reviews, watchTestHeadSHA))
 		assert.Equal(t, "APPROVED", watchReviewDisplay("APPROVED", reviews, watchTestHeadSHA))
+	})
+
+	t.Run("real PR 48 reviews use the approval at the current head", func(t *testing.T) {
+		assert.Equal(t, "APPROVED", watchReviewDisplay("APPROVED", watchTestPR48Reviews(), watchTestHeadSHA))
+	})
+
+	t.Run("head approval from another reviewer remains current despite an older approval", func(t *testing.T) {
+		reviews := []comment.Review{
+			watchRESTReview(201, "alice", "APPROVED", watchTestFirstOldSHA, "2026-03-10T12:01:00Z"),
+			watchRESTReview(202, "bob", "APPROVED", watchTestHeadSHA, "2026-03-10T12:05:00Z"),
+		}
+		assert.Equal(t, "APPROVED", watchReviewDisplay("APPROVED", reviews, watchTestHeadSHA))
+	})
+
+	t.Run("changes requested by another reviewer on an older commit is qualified", func(t *testing.T) {
+		reviews := []comment.Review{
+			watchRESTReview(201, "alice", "APPROVED", watchTestHeadSHA, "2026-03-10T12:01:00Z"),
+			watchRESTReview(202, "bob", "CHANGES_REQUESTED", watchTestFirstOldSHA, "2026-03-10T12:05:00Z"),
+		}
+		expected := "CHANGES_REQUESTED@" + watchTestFirstOldShort
+		assert.Equal(t, expected, watchReviewDisplay("", reviews, watchTestHeadSHA))
+		assert.Equal(t, expected, watchReviewDisplay("CHANGES_REQUESTED", reviews, watchTestHeadSHA))
 	})
 
 	t.Run("two approvals on old commits show the latest one when head is unapproved", func(t *testing.T) {
@@ -180,6 +224,21 @@ func TestWatchReviewDisplay(t *testing.T) {
 		}
 		assert.Equal(t, "CHANGES_REQUESTED", watchReviewDisplay("", reviews, watchTestHeadSHA))
 		assert.Equal(t, "CHANGES_REQUESTED", watchReviewDisplay("APPROVED", reviews, watchTestHeadSHA))
+	})
+
+	t.Run("dismissed review replaces the reviewer's approval", func(t *testing.T) {
+		reviews := []comment.Review{
+			watchRESTReview(201, "alice", "APPROVED", watchTestHeadSHA, "2026-03-10T12:01:00Z"),
+			watchRESTReview(202, "alice", "DISMISSED", watchTestHeadSHA, "2026-03-10T12:05:00Z"),
+		}
+		assert.Equal(t, "none", watchReviewDisplay("", reviews, watchTestHeadSHA))
+	})
+
+	t.Run("approval without a commit ID is not qualified", func(t *testing.T) {
+		reviews := []comment.Review{
+			watchRESTReview(201, "alice", "APPROVED", "", "2026-03-10T12:01:00Z"),
+		}
+		assert.Equal(t, "APPROVED", watchReviewDisplay("", reviews, watchTestHeadSHA))
 	})
 
 	t.Run("github approval with only approvals at head stays plain", func(t *testing.T) {
@@ -559,6 +618,60 @@ func TestWaitForWorkflowRuns(t *testing.T) {
 		assert.GreaterOrEqual(t, polls, 5)
 	})
 
+	t.Run("waits for both the poll and time thresholds before printing the no-runs notice", func(t *testing.T) {
+		t.Run("four polls before two minutes do not print the notice", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			polls := 0
+			source := workflowRunReaderFunc(func(context.Context, string, string, string, string) ([]workflowmodel.Run, error) {
+				polls++
+				if polls == 4 {
+					cancel()
+				}
+				return nil, nil
+			})
+			clock := &fakeWaitRunClock{now: start, nowStep: 14 * time.Second}
+			var output bytes.Buffer
+			err := waitForWorkflowRuns(ctx, source, clock, &output, "owner", "repo", "abcdef1234567890", "", 10*time.Minute, time.Second)
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Equal(t, 4, polls)
+			assert.NotContains(t, output.String(), "no workflow runs")
+		})
+
+		t.Run("two minutes before four polls do not print the notice", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			polls := 0
+			source := workflowRunReaderFunc(func(context.Context, string, string, string, string) ([]workflowmodel.Run, error) {
+				polls++
+				if polls == 3 {
+					cancel()
+				}
+				return nil, nil
+			})
+			clock := &fakeWaitRunClock{now: start}
+			var output bytes.Buffer
+			err := waitForWorkflowRuns(ctx, source, clock, &output, "owner", "repo", "abcdef1234567890", "", 10*time.Minute, time.Minute)
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Equal(t, 3, polls)
+			assert.NotContains(t, output.String(), "no workflow runs")
+		})
+
+		t.Run("prints exactly once after both thresholds are met", func(t *testing.T) {
+			polls := 0
+			source := workflowRunReaderFunc(func(context.Context, string, string, string, string) ([]workflowmodel.Run, error) {
+				polls++
+				return nil, nil
+			})
+			clock := &fakeWaitRunClock{now: start}
+			var output bytes.Buffer
+			err := waitForWorkflowRuns(context.Background(), source, clock, &output, "owner", "repo", "abcdef1234567890", "", 3*time.Minute, time.Minute)
+			require.ErrorIs(t, err, ErrWaitRunTimeout)
+			assert.Equal(t, 1, strings.Count(output.String(), "no workflow runs"))
+			assert.Equal(t, 5, polls)
+		})
+	})
+
 	t.Run("accepts success first observed at the deadline", func(t *testing.T) {
 		polls := 0
 		clock := &fakeWaitRunClock{now: start, nowStep: 100 * time.Millisecond}
@@ -686,8 +799,11 @@ func (clock *fakeWaitRunClock) Now() time.Time {
 	return now
 }
 
-func (clock *fakeWaitRunClock) Wait(_ context.Context, interval time.Duration) error {
+func (clock *fakeWaitRunClock) Wait(ctx context.Context, interval time.Duration) error {
 	clock.polls++
 	clock.now = clock.now.Add(interval)
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("ctx.Err: %w", err)
+	}
 	return nil
 }
